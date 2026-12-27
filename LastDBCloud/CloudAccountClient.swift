@@ -5,89 +5,731 @@ import Security
 
 @MainActor
 final class CloudAccountModel: ObservableObject {
+    private static let maximumRefreshDrainCount = 3
+
     @Published private(set) var state = CloudCommerceState.notConfigured
 
     private let client: CloudAccountClient
+    private let commerce: StoreKitCommerceClient
     private var lastReceived: CloudPaymentStatusObservation?
-    private var identityOperationGeneration = 0
+    private var lastOffering: AppleOffering?
+    private var offeringApproved = false
+    private var commerceTarget: StoreKitReconciliationTarget?
+    private var commerceTargetGeneration: UInt64?
+    private var commerceTargetEstablishmentEpoch: UInt64?
+    private var identityEpoch: UInt64 = 0
+    private var policyGeneration: UInt64 = 0
+    private var refreshRequestGeneration: UInt64 = 0
+    private var appliedRefreshGeneration: UInt64 = 0
+    private var lastCommerceEventGeneration: UInt64 = 0
+    private var retryEvidenceAvailable = false
     private var refreshInFlight = false
+    private var queuedRefreshReason: CloudCheckReason?
+    private var refreshWaiters: [CheckedContinuation<Void, Never>] = []
+    private var userOperationInFlight = false
+    private var userOperationTask: Task<Void, Never>?
+    private var userOperationToken: UUID?
+    private var userOperationEpoch: UInt64?
+    private var appleRetryInFlight = false
 
-    init(client: CloudAccountClient = CloudAccountClient()) {
+    init(
+        client: CloudAccountClient = CloudAccountClient(),
+        commerce: StoreKitCommerceClient
+    ) {
         self.client = client
-        Task { await restoreSavedConnection(generation: identityOperationGeneration) }
+        self.commerce = commerce
+        Task {
+            await commerce.start { [weak self] update in self?.receive(update) }
+            await restoreSavedConnection(epoch: identityEpoch)
+        }
     }
 
     var actions: CloudCommerceActions {
+        commerceActions()
+    }
+
+    private func commerceActions() -> CloudCommerceActions {
         CloudCommerceActions(
             connect: { [weak self] in self?.startConnection() },
-            retryCloud: state.identity == .signedIn
+            subscribe: checkoutIsAllowed() && currentAuthorization != nil
+                ? { [weak self, authorization = currentAuthorization] in
+                    self?.startPurchase(authorization)
+                }
+                : nil,
+            manage: managementIsAllowed && currentAuthorization != nil
+                ? { [weak self, authorization = currentAuthorization] in
+                    self?.startManage(authorization)
+                }
+                : nil,
+            restore: state.identity.isSignedIn
+                && commerce.isConfigured
+                ? { [weak self] in self?.startRestore() }
+                : nil,
+            confirmPurchase: purchaseConfirmation.map { confirmation in
+                { [weak self] in self?.confirmPurchase(token: confirmation.token) }
+            },
+            cancelPurchase: purchaseConfirmation.map { confirmation in
+                { [weak self] in self?.cancelPurchase(token: confirmation.token) }
+            },
+            foreground: { [weak self] in self?.enteredForeground() },
+            dismissAppleNotice: { [weak self] in self?.dismissAppleNotice() },
+            retryApple: appleLoadCanRetry || (commerce.isConfigured && state.identity.isSignedIn)
+                ? { [weak self] in self?.startAppleRetry() }
+                : nil,
+            retryEvidence: evidenceRetryIsAllowed()
+                ? { [weak self] in self?.startEvidenceRetry() }
+                : nil,
+            retryCloud: state.identity.isSignedIn
                 ? { [weak self] in self?.startRefresh(reason: .manualRetry) }
                 : nil
         )
     }
 
-    private func restoreSavedConnection(generation: Int) async {
+    private func loadedOfferingIsReady() -> Bool {
+        lastOffering != nil
+    }
+
+    private var appleLoadCanRetry: Bool {
+        switch state.apple.presentationState {
+        case .offeringLoadFailed, .offeringLoadUnknown, .productNotReturned:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func evidenceRetryIsAllowed() -> Bool {
+        state.identity.isSignedIn
+            && commerce.isConfigured
+            && retryEvidenceAvailable
+    }
+
+    private var purchaseConfirmation: StoreKitPurchaseConfirmation? {
+        guard case let .confirming(confirmation) = state.apple else { return nil }
+        return confirmation
+    }
+
+    private var latestAuthoritativePolicy: CloudPaymentStatusResponse? {
+        if case let .received(observation, _) = state.reconciliation,
+           observation.identityEpoch == identityEpoch,
+           observation.generation == policyGeneration {
+            return observation.response
+        }
+        return nil
+    }
+
+    private var currentAuthorization: StoreKitActionAuthorization? {
+        guard case let .received(observation, _) = state.reconciliation,
+              observation.identityEpoch == identityEpoch,
+              observation.generation == policyGeneration,
+              let commerceTarget,
+              let commerceTargetGeneration else { return nil }
+        return StoreKitActionAuthorization(
+            identityEpoch: identityEpoch,
+            targetGeneration: commerceTargetGeneration,
+            policyGeneration: observation.generation,
+            policyReceivedAt: observation.receivedAt,
+            target: commerceTarget
+        )
+    }
+
+    private func checkoutIsAllowed() -> Bool {
+        guard state.identity.isSignedIn,
+              loadedOfferingIsReady(),
+              offeringApproved,
+              let policy = latestAuthoritativePolicy else {
+            return false
+        }
+        return policy.configured && policy.canCheckout && !policy.reviewRequired
+    }
+
+    private var managementIsAllowed: Bool {
+        state.identity.isSignedIn && latestAuthoritativePolicy?.canManage == true
+    }
+
+    private func startPurchase(_ renderedAuthorization: StoreKitActionAuthorization?) {
+        guard let renderedAuthorization,
+              renderedAuthorization == currentAuthorization,
+              let operation = beginUserOperation() else { return }
+        userOperationTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.endUserOperation(operation) }
+            guard !Task.isCancelled,
+                  operation.epoch == identityEpoch,
+                  await refresh(reason: .subscribe),
+                  let authorization = currentAuthorization,
+                  authorization.target == renderedAuthorization.target,
+                  checkoutIsAllowed(),
+                  let offering = lastOffering,
+                  let accountLabel = commerceTarget?.accountDisplayLabel,
+                  !Task.isCancelled,
+                  operation.epoch == identityEpoch else { return }
+            state.apple = .confirming(
+                StoreKitPurchaseConfirmation(
+                    token: UUID(),
+                    offering: offering,
+                    accountLabel: accountLabel,
+                    authorization: authorization
+                )
+            )
+        }
+    }
+
+    private func confirmPurchase(token: UUID) {
+        guard let confirmation = purchaseConfirmation,
+              confirmation.token == token,
+              let operation = beginUserOperation() else {
+            return
+        }
+        guard replaceConfirmation(
+            token: token,
+            with: .subscribing(confirmation.offering)
+        ) else {
+            endUserOperation(operation)
+            return
+        }
+        userOperationTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.endUserOperation(operation) }
+            await commerce.purchase(
+                authorization: confirmation.authorization,
+                revalidate: { [weak self] confirmed in
+                    await self?.revalidateForAppleCall(
+                        confirmed,
+                        reason: .subscribe,
+                        requiresCheckout: true
+                    )
+                },
+                validate: { [weak self] fresh in
+                    self?.actionIsCurrent(fresh, requiresCheckout: true) == true
+                }
+            )
+            guard !Task.isCancelled, operation.epoch == identityEpoch else { return }
+            switch state.apple {
+            case .confirming, .subscribing: restoreStableOffering()
+            default: break
+            }
+        }
+    }
+
+    private func cancelPurchase(token: UUID) {
+        _ = replaceConfirmation(token: token, with: stableOfferingObservation)
+    }
+
+    private func startRestore() {
+        guard let operation = beginUserOperation() else { return }
+        userOperationTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.endUserOperation(operation) }
+            await commerce.restore(identityEpoch: operation.epoch)
+        }
+    }
+
+    private func startManage(_ renderedAuthorization: StoreKitActionAuthorization?) {
+        guard let renderedAuthorization,
+              renderedAuthorization == currentAuthorization,
+              let operation = beginUserOperation() else { return }
+        userOperationTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.endUserOperation(operation) }
+            await commerce.manageSubscriptions(
+                authorization: renderedAuthorization,
+                revalidate: { [weak self] confirmed in
+                    await self?.revalidateForAppleCall(
+                        confirmed,
+                        reason: .manualRetry,
+                        requiresCheckout: false
+                    )
+                },
+                validate: { [weak self] fresh in
+                    self?.actionIsCurrent(fresh, requiresCheckout: false) == true
+                }
+            )
+        }
+    }
+
+    private func startEvidenceRetry() {
+        guard let operation = beginUserOperation() else { return }
+        userOperationTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.endUserOperation(operation) }
+            await commerce.retryUnfinishedEvidence(identityEpoch: operation.epoch)
+        }
+    }
+
+    private func startAppleRetry() {
+        guard !appleRetryInFlight else { return }
+        switch state.apple.presentationState {
+        case .offeringLoadFailed, .offeringLoadUnknown, .productNotReturned:
+            appleRetryInFlight = true
+            Task {
+                defer { appleRetryInFlight = false }
+                await commerce.retryOffering()
+            }
+        default:
+            startRestore()
+        }
+    }
+
+    private func enteredForeground() {
+        guard state.identity.isSignedIn else { return }
+        let epoch = identityEpoch
+        Task {
+            _ = await refresh(reason: .foreground)
+            guard epoch == identityEpoch, commerce.isConfigured else { return }
+            await commerce.foreground(identityEpoch: epoch)
+        }
+    }
+
+    private func dismissAppleNotice() {
+        if case .pending = state.apple {
+            restoreStableOffering()
+        }
+    }
+
+    private func restoreStableOffering() {
+        switch state.apple {
+        case .confirming, .verificationFailed, .restoreConflict, .restoreEvidencePending,
+             .restoreAcceptedAwaitingUsable, .restoreEvidenceFailed:
+            return
+        default:
+            break
+        }
+        state.apple = stableOfferingObservation
+    }
+
+    private func clearResolvedRestoreNotice() {
+        switch state.apple {
+        case .restoreEvidencePending, .restoreAcceptedAwaitingUsable:
+            state.apple = stableOfferingObservation
+        default:
+            return
+        }
+    }
+
+    private func clearResolvedPendingNotice(for reason: CloudCheckReason) {
+        guard reason == .appleUpdate else { return }
+        if case .pending = state.apple {
+            state.apple = stableOfferingObservation
+        }
+    }
+
+    private var stableOfferingObservation: AppleCommerceObservation {
+        lastOffering.map(AppleCommerceObservation.offeringReady) ?? .offeringUnconfigured
+    }
+
+    @discardableResult
+    private func replaceConfirmation(
+        token: UUID,
+        with observation: AppleCommerceObservation
+    ) -> Bool {
+        guard purchaseConfirmation?.token == token else { return false }
+        state.apple = observation
+        return true
+    }
+
+    private func receive(_ update: StoreKitCommerceUpdate) {
+        guard update.generation > lastCommerceEventGeneration else { return }
+        lastCommerceEventGeneration = update.generation
+        if let eventEpoch = update.identityEpoch, eventEpoch != identityEpoch { return }
+        switch update.event {
+        case .offeringLoading:
+            invalidateLoadedOffering(with: .offeringLoading)
+        case let .offeringReady(offering):
+            lastOffering = offering
+            setApple(.offeringReady(offering))
+        case let .offeringApprovalChanged(approved):
+            offeringApproved = approved
+            objectWillChange.send()
+        case let .retryEvidenceAvailabilityChanged(available):
+            setRetryEvidenceAvailability(available)
+        case .offeringUnconfigured:
+            invalidateLoadedOffering(with: .offeringUnconfigured)
+        case .productNotReturned:
+            invalidateLoadedOffering(with: .productNotReturned)
+        case let .offeringLoadFailed(failure):
+            invalidateLoadedOffering(with: .offeringLoadFailed(failure))
+        case .offeringLoadUnknown:
+            invalidateLoadedOffering(with: .offeringLoadUnknown)
+        case let .subscribing(offering):
+            lastOffering = offering
+            setApple(.subscribing(offering))
+        case .pending: setApple(.pending)
+        case .cancelled:
+            let stable: AppleCommerceStableObservation
+            if case let .subscribing(offering) = state.apple {
+                stable = .offeringReady(offering)
+            } else {
+                stable = .offeringUnavailable
+            }
+            setApple(.cancelled(returningTo: stable))
+        case .verificationFailed: setApple(.verificationFailed)
+        case .restoring:
+            setApple(.restoring)
+        case let .restoreFinished(result):
+            switch result {
+            case .notChecked: restoreStableOffering()
+            case .nothingFound: setApple(.nothingToRestore)
+            case .reconciled: restoreStableOffering()
+            case .verificationFailed: setApple(.verificationFailed)
+            case .conflict: setApple(.restoreConflict)
+            case .evidencePending: setApple(.restoreEvidencePending)
+            case .acceptedAwaitingUsable:
+                setApple(.restoreAcceptedAwaitingUsable)
+                state.reconciliation = .acceptedAwaitingUsable(lastReceived: lastReceived)
+            case let .evidenceFailed(failure):
+                setApple(.restoreEvidenceFailed(failure))
+            }
+        case .evidenceRetryStarted:
+            state.reconciliation = .checking(reason: .manualRetry)
+        case let .evidenceRetryFinished(result):
+            switch result {
+            case let .contextFailed(failure):
+                if failure == .authentication {
+                    loseIdentity(.authentication)
+                } else {
+                    recordRefreshFailure(failure)
+                }
+            case .nothingFound:
+                Task { _ = await refresh(reason: .manualRetry) }
+            case .reconciled:
+                clearResolvedRestoreNotice()
+                Task { _ = await refresh(reason: .manualRetry) }
+            case .verificationFailed:
+                state.reconciliation = .failed(kind: .verification)
+            case .conflict:
+                state.reconciliation = .failed(kind: .accountConflict)
+            case let .evidencePending(failure):
+                state.reconciliation = .evidencePending(
+                    lastReceived: lastReceived,
+                    failure: failure
+                )
+            case .acceptedAwaitingUsable:
+                state.reconciliation = .acceptedAwaitingUsable(lastReceived: lastReceived)
+            case let .evidenceFailed(failure):
+                recordRefreshFailure(failure)
+            }
+        case .failed: setApple(.failed)
+        case let .reconciling(reason):
+            state.reconciliation = .checking(reason: reason)
+        case .acceptedAwaitingUsable:
+            restoreStableOffering()
+            state.reconciliation = .acceptedAwaitingUsable(lastReceived: lastReceived)
+        case let .evidencePending(failure):
+            restoreStableOffering()
+            state.reconciliation = .evidencePending(
+                lastReceived: lastReceived,
+                failure: failure
+            )
+        case .conflict:
+            restoreStableOffering()
+            state.reconciliation = .failed(kind: .accountConflict)
+        case let .reconciliationFailed(failure):
+            restoreStableOffering()
+            if failure == .authentication {
+                loseIdentity(.authentication)
+                return
+            }
+            recordRefreshFailure(failure)
+        case let .stableEvidenceFailed(transactionID, failure):
+            restoreStableOffering()
+            recordStableEvidenceFailure(transactionID: transactionID, failure: failure)
+            if failure == .authentication {
+                loseIdentity(.authentication)
+            }
+        case let .stableEvidenceResolved(transactionID):
+            clearResolvedStableEvidenceFailure(transactionID: transactionID)
+        case let .accepted(reason):
+            clearResolvedRestoreNotice()
+            clearResolvedPendingNotice(for: reason)
+            state.reconciliation = .awaitingServer(lastReceived: lastReceived)
+            Task {
+                _ = await refresh(reason: reason)
+            }
+        }
+    }
+
+    private func setApple(_ observation: AppleCommerceObservation) {
+        guard purchaseConfirmation == nil else { return }
+        state.apple = observation
+    }
+
+    private func invalidateLoadedOffering(with observation: AppleCommerceObservation) {
+        lastOffering = nil
+        setApple(observation)
+    }
+
+    private func setRetryEvidenceAvailability(_ available: Bool) {
+        guard retryEvidenceAvailable != available else { return }
+        objectWillChange.send()
+        retryEvidenceAvailable = available
+    }
+
+    private func recordStableEvidenceFailure(
+        transactionID: UInt64,
+        failure: CloudCheckFailure
+    ) {
+        let replacedFailure = state.transactionEvidenceFailures.updateValue(
+            failure,
+            forKey: transactionID
+        )
+        if replacedFailure == .verification,
+           failure != .verification,
+           case .verificationFailed = state.apple,
+           !state.transactionEvidenceFailures.values.contains(.verification) {
+            state.apple = stableOfferingObservation
+        }
+        recordRefreshFailure(failure)
+    }
+
+    private func clearResolvedStableEvidenceFailure(transactionID: UInt64) {
+        let resolvedFailure = state.transactionEvidenceFailures.removeValue(
+            forKey: transactionID
+        )
+        guard resolvedFailure == .verification,
+              case .verificationFailed = state.apple,
+              !state.transactionEvidenceFailures.values.contains(.verification) else {
+            return
+        }
+        state.apple = stableOfferingObservation
+    }
+
+    private func restoreSavedConnection(epoch: UInt64) async {
         do {
             let hasSavedConnection = try await client.hasSavedConnection()
-            guard generation == identityOperationGeneration else { return }
+            guard epoch == identityEpoch else { return }
             guard hasSavedConnection else {
                 state.identity = .signedOut
                 return
             }
-            state.identity = .signedIn
-            await refresh(reason: .foreground)
+            identityEpoch &+= 1
+            state.identity = .signedIn(accountLabel: nil)
+            _ = await refresh(reason: .foreground)
         } catch {
-            guard generation == identityOperationGeneration else { return }
+            guard epoch == identityEpoch else { return }
             state.identity = .connectionFailed(.unknown)
         }
     }
 
     private func startConnection() {
         guard state.identity != .connecting else { return }
-        identityOperationGeneration &+= 1
-        let generation = identityOperationGeneration
+        identityEpoch &+= 1
+        let epoch = identityEpoch
+        clearIdentityScopedState()
+        commerce.identityLost(newEpoch: epoch)
         state.identity = .connecting
-        Task { await connect(generation: generation) }
+        Task { await connect(epoch: epoch) }
     }
 
-    private func connect(generation: Int) async {
+    private func connect(epoch: UInt64) async {
         do {
             try await client.connect()
-            guard generation == identityOperationGeneration else { return }
-            state.identity = .signedIn
-            await refresh(reason: .connect)
+            guard epoch == identityEpoch else { return }
+            state.identity = .signedIn(accountLabel: nil)
+            _ = await refresh(reason: .connect)
         } catch let error as CloudAccountError {
-            guard generation == identityOperationGeneration else { return }
+            guard epoch == identityEpoch else { return }
             state.identity = .connectionFailed(error.checkFailure)
         } catch {
-            guard generation == identityOperationGeneration else { return }
+            guard epoch == identityEpoch else { return }
             state.identity = .connectionFailed(.unknown)
         }
     }
 
-    private func startRefresh(reason: CloudCheckReason) {
-        guard state.identity == .signedIn else { return }
-        Task { await refresh(reason: reason) }
+    private func establishCommerceTarget(epoch: UInt64) async {
+        guard commerce.isConfigured,
+              state.identity.isSignedIn,
+              epoch == identityEpoch,
+              commerceTarget == nil,
+              commerceTargetEstablishmentEpoch != epoch else { return }
+        commerceTargetEstablishmentEpoch = epoch
+        defer {
+            if commerceTargetEstablishmentEpoch == epoch {
+                commerceTargetEstablishmentEpoch = nil
+            }
+        }
+        guard let context = await commerce.authenticatedTargetEstablished(identityEpoch: epoch),
+              state.identity.isSignedIn,
+              epoch == identityEpoch,
+              commerceTarget == nil else { return }
+        commerceTarget = context.target
+        commerceTargetGeneration = context.generation
+        state.identity = .signedIn(accountLabel: context.target.accountDisplayLabel)
     }
 
-    private func refresh(reason: CloudCheckReason) async {
-        guard !refreshInFlight else { return }
-        refreshInFlight = true
-        defer { refreshInFlight = false }
+    private func startRefresh(reason: CloudCheckReason) {
+        guard state.identity.isSignedIn else { return }
+        Task { _ = await refresh(reason: reason) }
+    }
 
+    @discardableResult
+    private func refresh(reason: CloudCheckReason) async -> Bool {
+        guard state.identity.isSignedIn else { return false }
+        if refreshInFlight {
+            queuedRefreshReason = reason
+            await withCheckedContinuation { continuation in
+                refreshWaiters.append(continuation)
+            }
+            return currentAuthorization != nil
+        }
+        refreshInFlight = true
+        defer { finishRefreshLifecycle() }
+        let refreshEpoch = identityEpoch
+        var nextReason: CloudCheckReason? = reason
+        var latestSucceeded = false
+        var remainingDrainCount = Self.maximumRefreshDrainCount
+        while remainingDrainCount > 0, let currentReason = nextReason {
+            remainingDrainCount -= 1
+            queuedRefreshReason = nil
+            latestSucceeded = await performRefresh(reason: currentReason)
+            guard refreshEpoch == identityEpoch, state.identity.isSignedIn else {
+                break
+            }
+            await establishCommerceTarget(epoch: refreshEpoch)
+            guard refreshEpoch == identityEpoch, state.identity.isSignedIn else {
+                break
+            }
+            nextReason = queuedRefreshReason
+        }
+        return nextReason == nil && latestSucceeded
+    }
+
+    private func finishRefreshLifecycle() {
+        refreshInFlight = false
+        if let reason = queuedRefreshReason {
+            queuedRefreshReason = nil
+            Task { _ = await refresh(reason: reason) }
+            return
+        }
+        let waiters = refreshWaiters
+        refreshWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume()
+        }
+    }
+
+    private func performRefresh(reason: CloudCheckReason) async -> Bool {
+        refreshRequestGeneration &+= 1
+        let requestGeneration = refreshRequestGeneration
+        let requestEpoch = identityEpoch
         state.reconciliation = .checking(reason: reason)
         do {
-            let observation = try await client.paymentStatus()
+            let fetched = try await client.paymentStatus()
+            guard requestEpoch == identityEpoch,
+                  requestGeneration >= appliedRefreshGeneration else { return false }
+            appliedRefreshGeneration = requestGeneration
+            policyGeneration &+= 1
+            let observation = CloudPaymentStatusObservation(
+                response: fetched.response,
+                receivedAt: fetched.receivedAt,
+                generation: policyGeneration,
+                identityEpoch: requestEpoch
+            )
             lastReceived = observation
             state.reconciliation = .received(observation, reason: reason)
+            return true
         } catch let error as CloudAccountError {
+            guard requestEpoch == identityEpoch,
+                  requestGeneration >= appliedRefreshGeneration else { return false }
             if error.checkFailure == .authentication {
-                state.identity = .connectionFailed(.authentication)
+                loseIdentity(.authentication)
+                return false
             }
             recordRefreshFailure(error.checkFailure)
+            return false
         } catch {
+            guard requestEpoch == identityEpoch,
+                  requestGeneration >= appliedRefreshGeneration else { return false }
             recordRefreshFailure(.unknown)
+            return false
         }
+    }
+
+    private func revalidateForAppleCall(
+        _ confirmed: StoreKitActionAuthorization,
+        reason: CloudCheckReason,
+        requiresCheckout: Bool
+    ) async -> StoreKitActionAuthorization? {
+        guard confirmed.identityEpoch == identityEpoch,
+              confirmed.targetGeneration == commerceTargetGeneration,
+              confirmed.target == commerceTarget,
+              await refresh(reason: reason),
+              let fresh = currentAuthorization,
+              fresh.identityEpoch == confirmed.identityEpoch,
+              fresh.targetGeneration == confirmed.targetGeneration,
+              fresh.target == confirmed.target else { return nil }
+        let allowed = requiresCheckout ? checkoutIsAllowed() : managementIsAllowed
+        return allowed ? fresh : nil
+    }
+
+    private func actionIsCurrent(
+        _ authorization: StoreKitActionAuthorization,
+        requiresCheckout: Bool
+    ) -> Bool {
+        guard authorization == currentAuthorization else { return false }
+        return requiresCheckout ? checkoutIsAllowed() : managementIsAllowed
+    }
+
+    private func loseIdentity(_ failure: CloudCheckFailure) {
+        identityEpoch &+= 1
+        let epoch = identityEpoch
+        clearIdentityScopedState()
+        state.identity = .connectionFailed(failure)
+        commerce.identityLost(newEpoch: epoch)
+    }
+
+    private func clearIdentityScopedState() {
+        cancelUserOperation()
+        if let confirmation = purchaseConfirmation {
+            _ = replaceConfirmation(
+                token: confirmation.token,
+                with: stableOfferingObservation
+            )
+        }
+        switch state.apple {
+        case .subscribing, .restoring, .verificationFailed:
+            state.apple = lastOffering.map(AppleCommerceObservation.offeringReady)
+                ?? .offeringUnconfigured
+        default:
+            break
+        }
+        lastReceived = nil
+        commerceTarget = nil
+        commerceTargetGeneration = nil
+        commerceTargetEstablishmentEpoch = nil
+        retryEvidenceAvailable = false
+        policyGeneration &+= 1
+        offeringApproved = false
+        queuedRefreshReason = nil
+        state.transactionEvidenceFailures.removeAll()
+        state.reconciliation = .idle
+    }
+
+    private func beginUserOperation() -> (token: UUID, epoch: UInt64)? {
+        guard !userOperationInFlight else { return nil }
+        let operation = (token: UUID(), epoch: identityEpoch)
+        userOperationInFlight = true
+        userOperationToken = operation.token
+        userOperationEpoch = operation.epoch
+        return operation
+    }
+
+    private func endUserOperation(_ operation: (token: UUID, epoch: UInt64)) {
+        guard userOperationToken == operation.token,
+              userOperationEpoch == operation.epoch,
+              identityEpoch == operation.epoch else { return }
+        userOperationTask = nil
+        userOperationToken = nil
+        userOperationEpoch = nil
+        userOperationInFlight = false
+    }
+
+    private func cancelUserOperation() {
+        userOperationTask?.cancel()
+        userOperationTask = nil
+        userOperationToken = nil
+        userOperationEpoch = nil
+        userOperationInFlight = false
     }
 
     private func recordRefreshFailure(_ failure: CloudCheckFailure) {
@@ -189,7 +831,12 @@ actor CloudAccountClient {
         guard response.accountID == (try saved.expectedAccountID) else {
             throw CloudAccountError.malformedReply
         }
-        return CloudPaymentStatusObservation(response: response, receivedAt: Date())
+        return CloudPaymentStatusObservation(
+            response: response,
+            receivedAt: Date(),
+            generation: 0,
+            identityEpoch: 0
+        )
     }
 
     private func registrationRequest(identity: CloudCredentials) throws -> RegistrationRequest {
@@ -371,7 +1018,9 @@ enum CloudAccountError: Error {
             return .malformedReply
         case let .httpStatus(401, refusal) where refusal?.code == "auth_failed":
             return .authentication
-        case .signedOut, .service, .credentialStore, .httpStatus:
+        case .signedOut:
+            return .authentication
+        case .service, .credentialStore, .httpStatus:
             return .service
         }
     }

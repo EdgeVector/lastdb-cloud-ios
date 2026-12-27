@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct CloudAccountView: View {
+    @Environment(\.scenePhase) private var scenePhase
     let state: CloudCommerceState
     let actions: CloudCommerceActions
 
@@ -22,7 +23,44 @@ struct CloudAccountView: View {
                 privacySection
             }
             .navigationTitle("LastDB Cloud")
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { actions.foreground?() }
+            }
+            .confirmationDialog(
+                confirmationTitle,
+                isPresented: purchaseConfirmationIsPresented,
+                titleVisibility: .visible
+            ) {
+                Button("Subscribe with Apple") { actions.confirmPurchase?() }
+                Button("Cancel", role: .cancel) { actions.cancelPurchase?() }
+            } message: {
+                Text(confirmationMessage)
+            }
         }
+    }
+
+    private var purchaseConfirmationIsPresented: Binding<Bool> {
+        Binding(
+            get: {
+                if case .confirming = state.apple { return true }
+                return false
+            },
+            set: { isPresented in
+                if !isPresented { actions.cancelPurchase?() }
+            }
+        )
+    }
+
+    private var confirmationTitle: String {
+        guard case let .confirming(confirmation) = state.apple else {
+            return "Confirm Apple subscription"
+        }
+        return "Subscribe to \(confirmation.offering.displayName)?"
+    }
+
+    private var confirmationMessage: String {
+        guard case let .confirming(confirmation) = state.apple else { return "" }
+        return "Apple will offer \(confirmation.offering.displayName) for \(confirmation.offering.localizedPrice) and attach it to LastDB account \(confirmation.accountLabel)."
     }
 
     @ViewBuilder
@@ -43,9 +81,9 @@ struct CloudAccountView: View {
                 .accessibilityHint("Creates or reconnects this device’s LastDB Cloud account.")
             case .connecting:
                 ProgressRow(title: "Connecting to LastDB Cloud…")
-            case .signedIn:
+            case let .signedIn(accountLabel):
                 StatusRow(
-                    title: "Connected",
+                    verbatimTitle: accountLabel ?? "Connected account",
                     detail: "This device is signed in to LastDB Cloud.",
                     systemImage: "person.crop.circle.fill"
                 )
@@ -67,12 +105,38 @@ struct CloudAccountView: View {
                 Text("Apple provides the billing details. LastDB Cloud reports payment status separately.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-            case .offeringUnavailable:
+            case .offeringUnconfigured:
                 StatusRow(
                     title: "Apple subscription unavailable",
                     detail: "No Apple subscription is configured in this version.",
                     systemImage: "cart.badge.questionmark"
                 )
+            case .productNotReturned:
+                StatusRow(
+                    title: "Apple product unavailable",
+                    detail: "Apple did not return the configured subscription product.",
+                    systemImage: "cart.badge.questionmark"
+                )
+                ActionButton("Load Apple product again", action: actions.retryApple)
+            case let .offeringLoadFailed(failure):
+                StatusRow(
+                    title: failure == .offline ? "Apple is offline" : "Couldn’t load from Apple",
+                    detail: "The configured subscription could not be loaded from Apple.",
+                    systemImage: failure == .offline ? "wifi.slash" : "exclamationmark.icloud"
+                )
+                ActionButton("Load Apple product again", action: actions.retryApple)
+            case .offeringLoadUnknown:
+                StatusRow(
+                    title: "Apple product status unknown",
+                    detail: "Apple did not provide a usable product result.",
+                    systemImage: "questionmark.diamond"
+                )
+                ActionButton("Load Apple product again", action: actions.retryApple)
+            case let .confirming(confirmation):
+                offeringRows(confirmation.offering)
+                Text("Confirm this subscription for LastDB account \(confirmation.accountLabel).")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             case let .subscribing(offering):
                 offeringRows(offering)
                 ProgressRow(title: "Waiting for Apple…")
@@ -100,6 +164,31 @@ struct CloudAccountView: View {
                     detail: "Apple did not report a restorable purchase.",
                     systemImage: "magnifyingglass"
                 )
+            case .restoreConflict:
+                StatusRow(
+                    title: "Apple purchase belongs elsewhere",
+                    detail: "Restore did not change an account. Contact support.",
+                    systemImage: "person.crop.circle.badge.exclamationmark"
+                )
+            case .restoreEvidencePending:
+                StatusRow(
+                    title: "Apple evidence is waiting",
+                    detail: "LastDB Cloud has not accepted all restored evidence yet.",
+                    systemImage: "arrow.triangle.2.circlepath"
+                )
+            case .restoreAcceptedAwaitingUsable:
+                StatusRow(
+                    title: "Accepted purchase is still activating",
+                    detail: "LastDB Cloud accepted the restored purchase but has not reported same-account access yet.",
+                    systemImage: "clock.arrow.circlepath"
+                )
+            case let .restoreEvidenceFailed(failure):
+                StatusRow(
+                    title: "Restored evidence needs support",
+                    detail: "LastDB Cloud could not accept all restored Apple evidence. No account access was changed.",
+                    systemImage: "exclamationmark.shield"
+                )
+                cloudFailure(failure)
             case .failed:
                 StatusRow(
                     title: "Couldn’t check Apple",
@@ -118,6 +207,17 @@ struct CloudAccountView: View {
     @ViewBuilder
     private var cloudSection: some View {
         Section {
+            if let failure = state.transactionEvidenceFailures
+                .sorted(by: { $0.key < $1.key })
+                .first?.value {
+                StatusRow(
+                    title: "Apple evidence needs support",
+                    detail: "LastDB Cloud could not accept retained Apple transaction evidence. Payment-status checks do not clear this result.",
+                    systemImage: "exclamationmark.shield"
+                )
+                cloudFailure(failure)
+                ActionButton("Check payment status separately", action: actions.retryCloud)
+            }
             switch state.reconciliation {
             case .idle:
                 StatusRow(
@@ -140,13 +240,32 @@ struct CloudAccountView: View {
                     systemImage: "gearshape",
                     action: actions.manage
                 )
+            case let .acceptedAwaitingUsable(lastReceived):
+                StatusRow(
+                    title: "Accepted purchase is still activating",
+                    detail: "The evidence was accepted and will not be submitted again. LastDB Cloud has not reported same-account access yet.",
+                    systemImage: "clock.arrow.circlepath"
+                )
+                lastReceivedRow(lastReceived)
+                ActionButton("Check accepted purchase", action: actions.retryEvidence)
+                ActionButton("Check payment status separately", action: actions.retryCloud)
+            case let .evidencePending(lastReceived, failure):
+                StatusRow(
+                    title: "Apple evidence still needs checking",
+                    detail: "The bounded Cloud submission attempts ended. Reconnect and submit unfinished Apple evidence again.",
+                    systemImage: "arrow.triangle.2.circlepath"
+                )
+                cloudFailure(failure)
+                lastReceivedRow(lastReceived)
+                ActionButton("Submit Apple evidence again", action: actions.retryEvidence)
+                ActionButton("Check payment status", action: actions.retryCloud)
             case let .stale(lastReceived, failure):
                 cloudFailure(failure)
                 lastReceivedRow(lastReceived)
-                ActionButton("Try again", action: actions.retryCloud)
+                ActionButton("Check payment status", action: actions.retryCloud)
             case let .failed(kind):
                 cloudFailure(kind)
-                ActionButton("Try again", action: actions.retryCloud)
+                ActionButton("Check payment status", action: actions.retryCloud)
             case let .received(observation, _):
                 paymentStatusRows(observation)
             }
@@ -159,6 +278,11 @@ struct CloudAccountView: View {
 
     @ViewBuilder
     private var actionSection: some View {
+        actionSectionContent()
+    }
+
+    @ViewBuilder
+    private func actionSectionContent() -> some View {
         Section("Actions") {
             ActionButton(
                 "Subscribe with Apple",
@@ -179,6 +303,13 @@ struct CloudAccountView: View {
                 systemImage: "arrow.triangle.2.circlepath",
                 action: actions.retryCloud
             )
+
+            ActionButton(
+                "Submit retained Apple evidence",
+                systemImage: "arrow.up.doc",
+                action: actions.retryEvidence
+            )
+            .accessibilityHint("Retries unfinished Apple evidence retained for this account.")
 
             ActionButton(
                 "Restore Apple purchase",
@@ -295,6 +426,18 @@ struct CloudAccountView: View {
                 detail: "The response did not contain readable payment status fields.",
                 systemImage: "questionmark.diamond"
             )
+        case .accountConflict:
+            StatusRow(
+                title: "Apple purchase belongs elsewhere",
+                detail: "LastDB Cloud did not attach this purchase. Contact support; no account was changed.",
+                systemImage: "person.crop.circle.badge.exclamationmark"
+            )
+        case .verification:
+            StatusRow(
+                title: "Purchase couldn’t be verified",
+                detail: "LastDB Cloud did not accept the signed Apple evidence. No access was granted.",
+                systemImage: "exclamationmark.shield"
+            )
         case .unknown:
             StatusRow(
                 title: "Cloud status unknown",
@@ -341,6 +484,11 @@ private struct ActionButton: View {
     }
 
     var body: some View {
+        actionButtonBody()
+    }
+
+    @ViewBuilder
+    private func actionButtonBody() -> some View {
         Button {
             action?()
         } label: {
@@ -424,7 +572,7 @@ private struct StatusRow: View {
 #Preview("Waiting for Cloud") {
     CloudAccountView(
         state: CloudCommerceState(
-            identity: .signedIn,
+            identity: .signedIn(accountLabel: "Personal Cloud"),
             apple: .pending,
             reconciliation: .awaitingServer(lastReceived: nil)
         )

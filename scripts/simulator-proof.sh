@@ -4,6 +4,7 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 proof_root="${RUNNER_TEMP:?RUNNER_TEMP is required}/lastdb-cloud-ios-proof"
 derived_data="${RUNNER_TEMP}/lastdb-cloud-ios-derived-data"
+xcodebuild_log="${RUNNER_TEMP}/lastdb-cloud-ios-xcodebuild.log"
 bundle_id="com.edgevector.lastdbcloud"
 expected_stage="account_shell_not_configured"
 device_name="LastDB Cloud CI ${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-0}"
@@ -140,6 +141,7 @@ fi
 xcrun simctl boot "$device_id"
 xcrun simctl bootstatus "$device_id" -b
 
+set +e
 xcodebuild \
   -project "$repo_root/LastDBCloud.xcodeproj" \
   -scheme LastDBCloud \
@@ -147,7 +149,45 @@ xcodebuild \
   -destination "platform=iOS Simulator,id=$device_id" \
   -derivedDataPath "$derived_data" \
   CODE_SIGNING_ALLOWED=NO \
-  build >"${RUNNER_TEMP}/lastdb-cloud-ios-xcodebuild.log"
+  build >"$xcodebuild_log" 2>&1
+xcodebuild_status=$?
+set -e
+
+if [[ $xcodebuild_status -ne 0 ]]; then
+  if swift_diagnostic="$(awk '
+    {
+      marker = ": error: "
+      marker_position = index($0, marker)
+      if (marker_position == 0) {
+        next
+      }
+      location = substr($0, 1, marker_position - 1)
+      if (location !~ /\.swift:[[:digit:]]+:[[:digit:]]+$/) {
+        next
+      }
+      sub(/^[[:space:]]*/, "", location)
+      sub(/^.*\//, "", location)
+      message = substr($0, marker_position + length(marker))
+      print location marker message
+      exit
+    }
+  ' "$xcodebuild_log" 2>/dev/null)"; then
+    selector_succeeded=true
+  else
+    selector_succeeded=false
+  fi
+  if [[ "$selector_succeeded" != true ]]; then
+    printf 'xcodebuild failed with status %s; Swift compiler diagnostic selection failed.\n' \
+      "$xcodebuild_status" >&2
+  elif [[ -n "$swift_diagnostic" ]]; then
+    printf 'Swift compiler diagnostic:\n%s\n' "$swift_diagnostic" >&2
+  else
+    printf 'xcodebuild failed with status %s; no Swift compiler diagnostic was found.\n' \
+      "$xcodebuild_status" >&2
+  fi
+  printf 'Raw xcodebuild output remains in the runner temporary directory.\n' >&2
+  exit "$xcodebuild_status"
+fi
 
 app_path="$derived_data/Build/Products/Debug-iphonesimulator/LastDBCloud.app"
 xcrun simctl install "$device_id" "$app_path"
