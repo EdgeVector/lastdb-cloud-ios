@@ -1,18 +1,9 @@
 import SwiftUI
 
-struct CompatibleAppActions {
-    /// Continue through the existing Devices/LastDBDevices App extend owner. This callback
-    /// does not create an identity, key, grant, code, or installation flow.
-    var extendUsingDevices: ((String) -> Void)?
-    /// Open a native-app address disclosed by the verified signed catalog.
-    var openSignedNativeApp: ((URL) -> Void)?
-    var retry: (() -> Void)?
-
-    static let unavailable = CompatibleAppActions()
-}
-
 struct CompatibleAppsView: View {
+    @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
+    @AccessibilityFocusState private var focusedActionID: String?
     @State private var catalogEvaluatedAt = Date.now
 
     let state: CompatibleAppCatalogState
@@ -127,28 +118,37 @@ struct CompatibleAppsView: View {
     @ViewBuilder
     private func appSection(_ app: CompatibleApp, snapshot: CompatibleAppCatalogSnapshot) -> some View {
         let support = policy.support(for: app)
+        let managedAction = CompatibleAppHandoff.managedSetupAction(
+            for: app,
+            support: support,
+            continueSetup: actions.continueManagedSetup
+        )
         Section {
             switch support {
             case .managedViaDevices:
                 CatalogStatusRow(
-                    title: "Ready to extend",
-                    detail: "Devices can add this app to your phone without sharing your main identity.",
+                    title: managedAction == nil ? "Managed setup not connected" : "Managed setup available",
+                    detail: managedAction == nil
+                        ? "This version can’t continue setup for this app."
+                        : "Continue to the supported Devices setup for this app.",
                     systemImage: "iphone.and.arrow.forward"
                 )
                 CatalogActionButton(
-                    "Continue with Devices",
+                    "Continue setup",
                     systemImage: "iphone.gen3",
-                    action: actions.extendUsingDevices.map { action in
+                    action: managedAction.map { action in
                         {
                             guard catalogIsFresh(snapshot) else {
                                 catalogEvaluatedAt = .now
                                 return
                             }
-                            action(app.id)
+                            focusedActionID = "managed-\(app.id)"
+                            action()
                         }
                     }
                 )
-                .accessibilityHint("Continues with the Devices App extend flow for this app.")
+                .accessibilityFocused($focusedActionID, equals: "managed-\(app.id)")
+                .accessibilityHint("Continues to the supported managed setup for this app.")
             case .nativeOnly:
                 CatalogStatusRow(
                     title: "Available as a native app",
@@ -174,17 +174,23 @@ struct CompatibleAppsView: View {
                     CatalogActionButton(
                         nativeActionTitle(link.platform),
                         systemImage: link.platform == "ios" ? "apple.logo" : "arrow.up.forward.app",
-                        action: actions.openSignedNativeApp.map { action in
-                            {
-                                guard catalogIsFresh(snapshot) else {
-                                    catalogEvaluatedAt = .now
-                                    return
-                                }
-                                action(link.url)
+                        action: {
+                            guard catalogIsFresh(snapshot) else {
+                                catalogEvaluatedAt = .now
+                                return
                             }
+                            focusedActionID = "native-\(app.id)-\(link.platform)"
+                            let open = actions.openSignedNativeApp ?? { url in
+                                openURL(url)
+                            }
+                            CompatibleAppHandoff.nativeAppAction(for: link, open: open)()
                         }
                     )
-                    .accessibilityHint("Opens the publisher’s signed \(link.platform) link outside LastDB Cloud.")
+                    .accessibilityFocused(
+                        $focusedActionID,
+                        equals: "native-\(app.id)-\(link.platform)"
+                    )
+                    .accessibilityHint(nativeActionHint(link.platform))
                 }
             }
         } header: {
@@ -249,6 +255,14 @@ struct CompatibleAppsView: View {
         default: "Open publisher link"
         }
     }
+
+    private func nativeActionHint(_ platform: String) -> LocalizedStringKey {
+        switch platform {
+        case "ios": "Opens the publisher’s signed App Store link outside LastDB Cloud."
+        case "macos": "Opens the publisher’s signed Mac download link outside LastDB Cloud."
+        default: "Opens the publisher’s signed link outside LastDB Cloud."
+        }
+    }
 }
 
 private struct CatalogActionButton: View {
@@ -266,6 +280,8 @@ private struct CatalogActionButton: View {
         Button { action?() } label: {
             if let systemImage { Label(title, systemImage: systemImage) } else { Text(title) }
         }
+        .frame(minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
         .disabled(action == nil)
     }
 }
