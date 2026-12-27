@@ -32,7 +32,7 @@ struct CloudAccountView: View {
             case .signedOut:
                 StatusRow(
                     title: "Not connected",
-                    detail: "Connect a LastDB Cloud account before subscribing.",
+                    detail: "LastDB Cloud account connection is not configured in this version.",
                     systemImage: "person.crop.circle"
                 )
                 ActionButton(
@@ -40,7 +40,7 @@ struct CloudAccountView: View {
                     systemImage: "person.badge.plus",
                     action: actions.connect
                 )
-                .accessibilityHint("Establishes the LastDB Cloud account used for Apple billing.")
+                .accessibilityHint("Account connection is unavailable in this version.")
             case .connecting:
                 ProgressRow(title: "Connecting to LastDB Cloud…")
             case let .signedIn(_, accountLabel):
