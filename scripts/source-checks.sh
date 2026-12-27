@@ -100,15 +100,21 @@ require_simulator_proof_fragment \
   $'      if (location !~ /\\.swift:[[:digit:]]+:[[:digit:]]+$/) {' \
   "the Swift filename, line and column boundary is missing"
 require_simulator_proof_fragment \
-  $'      sub(/^.*\\//, "", location)\n      message = substr($0, marker_position + length(marker))\n      print location marker message\n      exit' \
-  "the selected Swift error must strip its source directory and stop after one line"
+  $'      sub(/^.*\\//, "", location)\n      message = substr($0, marker_position + length(marker))\n      print location marker message\n      exit\n    }\n  \' "$xcodebuild_log" 2>/dev/null)"; then\n    selector_succeeded=true\n  else\n    selector_succeeded=false\n  fi' \
+  "the selector must strip the source directory, stop after one line, suppress its stderr and record failure"
+require_simulator_proof_fragment \
+  $'  if [[ "$selector_succeeded" != true ]]; then\n    printf \'xcodebuild failed with status %s; Swift compiler diagnostic selection failed.\\n\' \\\n      "$xcodebuild_status" >&2\n  elif [[ -n "$swift_diagnostic" ]]; then' \
+  "selector failure must use fixed wording distinct from a selected Swift diagnostic"
+require_simulator_proof_fragment \
+  $'  else\n    printf \'xcodebuild failed with status %s; no Swift compiler diagnostic was found.\\n\' \\\n      "$xcodebuild_status" >&2\n  fi' \
+  "a successful selector with no match must use its fixed no-diagnostic wording"
 require_simulator_proof_fragment \
   $'  printf \'Raw xcodebuild output remains in the runner temporary directory.\\n\' >&2\n  exit "$xcodebuild_status"' \
   "the failure path must report retention without a resolved path and return xcodebuild's status"
 
 if [[ "$(grep -Fc '$xcodebuild_log' "$simulator_proof")" -ne 2 ]] \
   || grep -Eq '\.swift:.*: note:|Swift compiler note' "$simulator_proof"; then
-  printf '%s: hosted diagnostics must not expand the raw-log path or emit Swift notes\n' \
+  printf '%s: the raw log must have only its fixed definition and stderr-suppressed selector reference, with no Swift notes\n' \
     "$simulator_proof" >&2
   exit 1
 fi

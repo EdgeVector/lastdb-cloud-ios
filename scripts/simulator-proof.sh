@@ -154,7 +154,7 @@ xcodebuild_status=$?
 set -e
 
 if [[ $xcodebuild_status -ne 0 ]]; then
-  swift_diagnostic="$(awk '
+  if swift_diagnostic="$(awk '
     {
       marker = ": error: "
       marker_position = index($0, marker)
@@ -171,8 +171,15 @@ if [[ $xcodebuild_status -ne 0 ]]; then
       print location marker message
       exit
     }
-  ' "$xcodebuild_log" || true)"
-  if [[ -n "$swift_diagnostic" ]]; then
+  ' "$xcodebuild_log" 2>/dev/null)"; then
+    selector_succeeded=true
+  else
+    selector_succeeded=false
+  fi
+  if [[ "$selector_succeeded" != true ]]; then
+    printf 'xcodebuild failed with status %s; Swift compiler diagnostic selection failed.\n' \
+      "$xcodebuild_status" >&2
+  elif [[ -n "$swift_diagnostic" ]]; then
     printf 'Swift compiler diagnostic:\n%s\n' "$swift_diagnostic" >&2
   else
     printf 'xcodebuild failed with status %s; no Swift compiler diagnostic was found.\n' \
