@@ -821,7 +821,6 @@ final class StoreKitCommerceClient {
                 switch retained.result {
                 case let .acceptedAwaitingUsable(disposition):
                     acceptedDisposition = disposition
-                    retainedProcessingResults[identifier] = nil
                 case .contextFailed, .evidencePending:
                     retainedProcessingResults[identifier] = nil
                 default:
@@ -835,7 +834,6 @@ final class StoreKitCommerceClient {
                     case let .acceptedAwaitingUsable(disposition)
                         where incomingQuality == .verified:
                         acceptedDisposition = disposition
-                        retainedProcessingResults[identifier] = nil
                     default:
                         return retained.result
                     }

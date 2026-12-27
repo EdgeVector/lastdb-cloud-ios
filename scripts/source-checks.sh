@@ -1133,9 +1133,18 @@ requireDeclarationOccurrence(
     kind: "func_decl",
     name: "processCoalesced(_:reason:identityEpoch:mode:)",
     owner: "StoreKitCommerceClient",
-    fragment: "case.contextFailed,.evidencePending:retainedProcessingResults[identifier]=nil",
+    fragment: "caselet.acceptedAwaitingUsable(disposition):acceptedDisposition=dispositioncase.contextFailed,.evidencePending:retainedProcessingResults[identifier]=nil",
     count: 1,
-    message: "explicit retained-evidence retry must reattempt after transient context failure"
+    message: "explicit retry must preserve accepted receipts while reattempting continuation"
+)
+requireDeclarationOccurrence(
+    path: adapterPath,
+    kind: "func_decl",
+    name: "processCoalesced(_:reason:identityEpoch:mode:)",
+    owner: "StoreKitCommerceClient",
+    fragment: "caselet.acceptedAwaitingUsable(disposition)whereincomingQuality==.verified:acceptedDisposition=dispositiondefault:returnretained.result",
+    count: 1,
+    message: "observations must preserve accepted receipts while reattempting continuation"
 )
 for mutation in [
     "configuration.identifiers=", "configuration.primaryIdentifier=",
