@@ -68,7 +68,7 @@ struct CloudAccountView: View {
                 ProgressRow(title: "Loading Apple subscription…")
             case let .offeringReady(offering):
                 offeringRows(offering)
-                Text("Apple provides the billing details. LastDB Cloud separately confirms access.")
+                Text("Apple provides the billing details. LastDB Cloud reports payment status separately.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             case .offeringUnavailable:
@@ -83,20 +83,20 @@ struct CloudAccountView: View {
             case .pending:
                 StatusRow(
                     title: "Waiting for Apple approval",
-                    detail: "Cloud access stays off while Apple’s decision is pending.",
+                    detail: "Apple has not completed the transaction.",
                     systemImage: "clock"
                 )
                 ActionButton("Done", action: actions.dismissAppleNotice)
             case .verifiedUnfinishedAwaitingCloud:
                 StatusRow(
                     title: "Apple confirmed the transaction",
-                    detail: "It remains unfinished until LastDB Cloud accepts it and confirms access.",
+                    detail: "It remains unfinished while server reconciliation is pending.",
                     systemImage: "checkmark.seal"
                 )
             case .verificationFailed:
                 StatusRow(
                     title: "Purchase couldn’t be verified",
-                    detail: "Cloud access stays off. Try again or contact support.",
+                    detail: "Apple verification did not complete. Try again or contact support.",
                     systemImage: "exclamationmark.shield"
                 )
                 ActionButton("Try Apple again", action: actions.retryApple)
@@ -107,13 +107,13 @@ struct CloudAccountView: View {
             case .nothingToRestore:
                 StatusRow(
                     title: "No Apple purchase found",
-                    detail: "No access change was made.",
+                    detail: "Apple did not report a restorable purchase.",
                     systemImage: "magnifyingglass"
                 )
             case .failed:
                 StatusRow(
                     title: "Couldn’t check Apple",
-                    detail: "Your LastDB Cloud access is unchanged.",
+                    detail: "No Apple observation is available from this check.",
                     systemImage: "exclamationmark.triangle"
                 )
                 ActionButton("Try Apple again", action: actions.retryApple)
@@ -121,7 +121,7 @@ struct CloudAccountView: View {
         } header: {
             Text("Apple observation")
         } footer: {
-            Text("Apple status alone never enables LastDB Cloud.")
+            Text("This section reports only what Apple observed.")
         }
     }
 
@@ -131,104 +131,68 @@ struct CloudAccountView: View {
             switch state.reconciliation {
             case .idle:
                 StatusRow(
-                    title: "Cloud status unavailable",
-                    detail: "No current server confirmation.",
+                    title: "Cloud status unknown",
+                    detail: "No server response has been received.",
                     systemImage: "cloud"
                 )
             case let .checking(accountLabel, _):
                 ProgressRow(title: "Checking with LastDB Cloud…", detail: accountLabel)
-            case let .awaitingServer(lastConfirmed):
+            case let .awaitingServer(lastReceived):
                 StatusRow(
                     title: "Waiting for LastDB Cloud",
-                    detail: "Apple reported activity, but Cloud access is not confirmed.",
+                    detail: "Server reconciliation has not completed.",
                     systemImage: "arrow.triangle.2.circlepath"
                 )
-                lastConfirmedRow(lastConfirmed)
+                lastReceivedRow(lastReceived)
                 ActionButton("Check again", action: actions.retryCloud)
                 ActionButton(
                     "Manage Apple subscription",
                     systemImage: "gearshape",
                     action: actions.manage
                 )
-            case let .failed(kind, lastConfirmed):
+            case let .failed(kind, lastReceived):
                 cloudFailure(kind)
-                lastConfirmedRow(lastConfirmed)
+                lastReceivedRow(lastReceived)
                 ActionButton("Try again", action: actions.retryCloud)
-            case let .confirmed(snapshot, reason):
-                if state.isBoundToCurrentIdentity(snapshot) {
-                    if reason == .restore, snapshot.allowsAccess {
-                        StatusRow(
-                            title: "Restored and confirmed",
-                            detail: "LastDB Cloud confirmed access for this account.",
-                            systemImage: "checkmark.circle.fill"
-                        )
-                    }
-                    confirmedCloudRows(snapshot)
-                } else {
-                    StatusRow(
-                        title: "Cloud status unavailable",
-                        detail: "The saved response is not bound to the signed-in account. Check again.",
-                        systemImage: "person.crop.circle.badge.exclamationmark"
-                    )
-                    ActionButton("Check again", action: actions.retryCloud)
-                }
+            case let .received(observation, _):
+                paymentStatusRows(observation)
             }
         } header: {
-            Text("Authoritative Cloud access")
+            Text("LastDB Cloud response")
         } footer: {
-            Text("Only a current, same-account LastDB Cloud response can enable access.")
+            Text("Server fields are shown as received, without deriving a subscription state.")
         }
     }
 
     @ViewBuilder
     private var actionSection: some View {
         Section("Actions") {
-            if let snapshot = state.authoritativeSnapshot {
-                if !snapshot.configured || snapshot.status == .unavailable {
-                    StatusRow(
-                        title: "Purchases aren’t available here",
-                        detail: "No Apple billing action is available for this account.",
-                        systemImage: "cart.badge.questionmark"
-                    )
-                } else if snapshot.reviewRequired {
-                    StatusRow(
-                        title: "Account review needed",
-                        detail: "Cloud access and new subscriptions stay off during review.",
-                        systemImage: "person.text.rectangle"
-                    )
-                } else if snapshot.canCheckout,
-                          state.identity.accountLabel != nil,
-                          case .offeringReady = state.apple.presentationState {
-                    ActionButton(
-                        "Subscribe with Apple",
-                        systemImage: "apple.logo",
-                        action: actions.subscribe
-                    )
-                    .accessibilityHint("Opens Apple’s subscription confirmation for this account.")
-                }
+            ActionButton(
+                "Subscribe with Apple",
+                systemImage: "apple.logo",
+                action: actions.subscribe
+            )
+            .accessibilityHint("Opens Apple’s subscription confirmation when configured.")
 
-                if snapshot.canManage {
-                    ActionButton(
-                        "Manage Apple subscription",
-                        systemImage: "gearshape",
-                        action: actions.manage
-                    )
-                    .accessibilityHint("Opens Apple’s system subscription management.")
-                }
+            ActionButton(
+                "Manage Apple subscription",
+                systemImage: "gearshape",
+                action: actions.manage
+            )
+            .accessibilityHint("Opens Apple’s system subscription management when configured.")
 
-                ActionButton(
-                    "Check status",
-                    systemImage: "arrow.triangle.2.circlepath",
-                    action: actions.retryCloud
-                )
-            }
+            ActionButton(
+                "Check status",
+                systemImage: "arrow.triangle.2.circlepath",
+                action: actions.retryCloud
+            )
 
             ActionButton(
                 "Restore Apple purchase",
                 systemImage: "arrow.clockwise",
                 action: actions.restore
             )
-            .accessibilityHint("Checks Apple, then asks LastDB Cloud to confirm access for this account.")
+            .accessibilityHint("Checks for an Apple purchase when configured.")
         }
     }
 
@@ -267,80 +231,44 @@ struct CloudAccountView: View {
     }
 
     @ViewBuilder
-    private func confirmedCloudRows(_ snapshot: CloudAccessSnapshot) -> some View {
+    private func paymentStatusRows(_ observation: CloudPaymentStatusObservation) -> some View {
+        let response = observation.response
+
         StatusRow(
-            title: cloudTitle(snapshot),
-            detail: cloudAccessDetail(snapshot),
-            systemImage: snapshot.allowsAccess ? "checkmark.circle.fill" : "cloud.slash"
+            title: "Payment status received",
+            detail: "The latest raw server fields are shown below.",
+            systemImage: "cloud"
         )
-        if snapshot.sameAccount {
-            LabeledContent("Account") {
-                Text(verbatim: snapshot.accountLabel)
-            }
+        LabeledContent("Account ID") {
+            Text(response.accountID.isEmpty ? "Not supplied" : "Returned (hidden)")
         }
-        LabeledContent("Checked") {
-            Text(snapshot.checkedAt, format: .dateTime.year().month().day().hour().minute())
+        LabeledContent("Configured", value: yesNo(response.configured))
+        LabeledContent("Status") {
+            Text(verbatim: response.status)
         }
-
-        if snapshot.sameAccount,
-           snapshot.paymentFailed || snapshot.status == .pastDue || snapshot.status == .unpaid {
-            Text("Payment needs attention. Local copies remain available.")
-                .foregroundStyle(.secondary)
-            if let billingAfter = snapshot.billingAfter {
-                LabeledContent(
-                    "Cloud data review after",
-                    value: billingAfter.formatted(date: .abbreviated, time: .omitted)
-                )
-            }
-        }
-
-        if snapshot.sameAccount, let freeUntil = snapshot.freeUntil {
-            LabeledContent(
-                "Current period through",
-                value: freeUntil.formatted(date: .abbreviated, time: .omitted)
-            )
+        LabeledContent("Can checkout", value: yesNo(response.canCheckout))
+        LabeledContent("Can manage", value: yesNo(response.canManage))
+        LabeledContent("Review required", value: yesNo(response.reviewRequired))
+        LabeledContent("Payment failed", value: yesNo(response.paymentFailed))
+        LabeledContent(
+            "Billing after (ms)",
+            value: optionalMilliseconds(response.billingAfterMilliseconds)
+        )
+        LabeledContent(
+            "Free until (ms)",
+            value: optionalMilliseconds(response.freeUntilMilliseconds)
+        )
+        LabeledContent("Received") {
+            Text(observation.receivedAt, format: .dateTime.year().month().day().hour().minute())
         }
     }
 
-    private func cloudTitle(_ snapshot: CloudAccessSnapshot) -> LocalizedStringKey {
-        if !snapshot.sameAccount {
-            return "Cloud status unavailable"
-        }
-        if snapshot.reviewRequired {
-            return "Account review needed"
-        }
-        if snapshot.paymentFailed {
-            return "Payment needs attention"
-        }
-        if snapshot.access == .unavailable {
-            return "Cloud status unavailable"
-        }
-        if snapshot.allowsAccess {
-            return snapshot.status == .trialing ? "Trial active" : "Cloud active"
-        }
-        switch snapshot.status {
-        case .active, .trialing:
-            return "Cloud inactive"
-        case .pending, .incomplete:
-            return "Payment is still being completed"
-        case .incompleteExpired, .checkoutExpired:
-            return "Purchase wasn’t completed"
-        case .pastDue, .unpaid:
-            return "Payment needs attention"
-        case .none, .canceled:
-            return "Cloud inactive"
-        case .unavailable, .unknown:
-            return "Cloud status unavailable"
-        }
+    private func yesNo(_ value: Bool) -> LocalizedStringKey {
+        value ? "Yes" : "No"
     }
 
-    private func cloudAccessDetail(_ snapshot: CloudAccessSnapshot) -> LocalizedStringKey {
-        if !snapshot.sameAccount {
-            return "The response could not safely confirm this account."
-        }
-        snapshot.allowsAccess
-            ? "Access confirmed by LastDB Cloud."
-            : "Cloud access is off."
+    private func optionalMilliseconds(_ value: Int64?) -> String {
+        value.map(String.init) ?? "Not supplied"
     }
 
     @ViewBuilder
@@ -349,43 +277,43 @@ struct CloudAccountView: View {
         case .offline:
             StatusRow(
                 title: "You’re offline",
-                detail: "Cloud access cannot be confirmed right now.",
+                detail: "No current server response is available.",
                 systemImage: "wifi.slash"
             )
         case .timeout, .service:
             StatusRow(
                 title: "Couldn’t check LastDB Cloud",
-                detail: "The check ended without changing access.",
+                detail: "The check ended without a new server response.",
                 systemImage: "exclamationmark.icloud"
             )
-        case .malformedReply, .accountMismatch, .unknown:
+        case .malformedReply:
             StatusRow(
-                title: "Cloud status is unavailable",
-                detail: "The response could not safely confirm this account.",
+                title: "Couldn’t read the server response",
+                detail: "The response did not contain readable payment status fields.",
+                systemImage: "questionmark.diamond"
+            )
+        case .unknown:
+            StatusRow(
+                title: "Cloud status unknown",
+                detail: "No usable server observation is available.",
                 systemImage: "questionmark.diamond"
             )
         }
     }
 
     @ViewBuilder
-    private func lastConfirmedRow(_ snapshot: CloudAccessSnapshot?) -> some View {
-        if let snapshot {
+    private func lastReceivedRow(_ observation: CloudPaymentStatusObservation?) -> some View {
+        if let observation {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Last confirmed status")
+                Text("Previous server response")
                     .font(.subheadline.weight(.semibold))
-                if state.isBoundToCurrentIdentity(snapshot) {
-                    Text(cloudTitle(snapshot))
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text("Saved status is not for the signed-in account.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-                Text(snapshot.checkedAt, format: .dateTime.year().month().day().hour().minute())
+                Text(verbatim: observation.response.status)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                Text("This saved status does not confirm access for the current check.")
+                Text(observation.receivedAt, format: .dateTime.year().month().day().hour().minute())
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Text("This is not a response to the current reconciliation.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -495,34 +423,7 @@ private struct StatusRow: View {
         state: CloudCommerceState(
             identity: .signedIn(accountID: "preview-personal", accountLabel: "Personal Cloud"),
             apple: .verifiedUnfinishedAwaitingCloud,
-            reconciliation: .awaitingServer(lastConfirmed: nil)
-        )
-    )
-}
-
-#Preview("Authoritative access") {
-    CloudAccountView(
-        state: CloudCommerceState(
-            identity: .signedIn(accountID: "preview-personal", accountLabel: "Personal Cloud"),
-            apple: .offeringUnavailable,
-            reconciliation: .confirmed(
-                CloudAccessSnapshot(
-                    accountID: "preview-personal",
-                    accountLabel: "Personal Cloud",
-                    sameAccount: true,
-                    status: .active,
-                    access: .allowed,
-                    checkedAt: .now,
-                    configured: true,
-                    canCheckout: false,
-                    canManage: true,
-                    reviewRequired: false,
-                    paymentFailed: false,
-                    billingAfter: nil,
-                    freeUntil: nil
-                ),
-                reason: .foreground
-            )
+            reconciliation: .awaitingServer(lastReceived: nil)
         )
     )
 }

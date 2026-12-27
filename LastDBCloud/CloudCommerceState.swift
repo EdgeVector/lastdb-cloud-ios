@@ -1,13 +1,7 @@
 import Foundation
 
 struct CloudCommerceState {
-    var identity: CloudIdentityState {
-        didSet {
-            if identity.accountID != oldValue.accountID {
-                reconciliation = .idle
-            }
-        }
-    }
+    var identity: CloudIdentityState
     var apple: AppleCommerceObservation
     var reconciliation: CloudReconciliationState
     var privacyPolicy: CloudPrivacyPolicyState = .notConfigured
@@ -18,27 +12,6 @@ struct CloudCommerceState {
         reconciliation: .idle
     )
 
-    var authoritativeSnapshot: CloudAccessSnapshot? {
-        guard case let .confirmed(snapshot, _) = reconciliation,
-              isBoundToCurrentIdentity(snapshot) else {
-            return nil
-        }
-        return snapshot
-    }
-
-    var hasAuthoritativeAccess: Bool {
-        authoritativeSnapshot?.allowsAccess == true
-    }
-
-    func isBoundToCurrentIdentity(_ snapshot: CloudAccessSnapshot) -> Bool {
-        guard case let .signedIn(accountID, _) = identity,
-              !accountID.isEmpty,
-              !snapshot.accountID.isEmpty,
-              snapshot.sameAccount else {
-            return false
-        }
-        return snapshot.accountID == accountID
-    }
 }
 
 enum CloudIdentityState {
@@ -118,68 +91,32 @@ enum CloudCheckFailure: Equatable {
     case timeout
     case service
     case malformedReply
-    case accountMismatch
     case unknown
 }
 
 enum CloudReconciliationState: Equatable {
     case idle
     case checking(accountLabel: String, reason: CloudCheckReason)
-    case awaitingServer(lastConfirmed: CloudAccessSnapshot?)
-    case failed(kind: CloudCheckFailure, lastConfirmed: CloudAccessSnapshot?)
-    case confirmed(CloudAccessSnapshot, reason: CloudCheckReason)
+    case awaitingServer(lastReceived: CloudPaymentStatusObservation?)
+    case failed(kind: CloudCheckFailure, lastReceived: CloudPaymentStatusObservation?)
+    case received(CloudPaymentStatusObservation, reason: CloudCheckReason)
 }
 
-struct CloudAccessSnapshot: Equatable {
+struct CloudPaymentStatusObservation: Equatable {
+    let response: CloudPaymentStatusResponse
+    let receivedAt: Date
+}
+
+struct CloudPaymentStatusResponse: Equatable {
     let accountID: String
-    let accountLabel: String
-    let sameAccount: Bool
-    let status: CloudSubscriptionStatus
-    let access: CloudAccessDecision
-    let checkedAt: Date
     let configured: Bool
+    let status: String
     let canCheckout: Bool
     let canManage: Bool
     let reviewRequired: Bool
     let paymentFailed: Bool
-    let billingAfter: Date?
-    let freeUntil: Date?
-
-    var allowsAccess: Bool {
-        guard sameAccount,
-              access == .allowed,
-              status == .active || status == .trialing || status == .canceled,
-              !reviewRequired,
-              !paymentFailed else {
-            return false
-        }
-        return true
-    }
-}
-
-enum CloudAccessDecision: Equatable {
-    case allowed
-    case denied
-    case unavailable
-}
-
-enum CloudSubscriptionStatus: String, Equatable {
-    case none
-    case pending
-    case active
-    case trialing
-    case pastDue = "past_due"
-    case unpaid
-    case canceled
-    case incomplete
-    case incompleteExpired = "incomplete_expired"
-    case checkoutExpired = "checkout_expired"
-    case unavailable
-    case unknown
-
-    init(serverValue: String) {
-        self = CloudSubscriptionStatus(rawValue: serverValue) ?? .unknown
-    }
+    let billingAfterMilliseconds: Int64?
+    let freeUntilMilliseconds: Int64?
 }
 
 struct CloudCommerceActions {
