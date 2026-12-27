@@ -101,7 +101,9 @@ struct DatabaseSyncView: View {
         } header: {
             Text(verbatim: database.displayName)
         } footer: {
-            Text("A problem here does not stop another database.")
+            if !isPaused {
+                Text("A problem here does not stop another database.")
+            }
         }
     }
 
