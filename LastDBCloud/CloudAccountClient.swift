@@ -469,7 +469,16 @@ final class CloudAccountModel: ObservableObject {
         transactionID: UInt64,
         failure: CloudCheckFailure
     ) {
-        state.transactionEvidenceFailures[transactionID] = failure
+        let replacedFailure = state.transactionEvidenceFailures.updateValue(
+            failure,
+            forKey: transactionID
+        )
+        if replacedFailure == .verification,
+           failure != .verification,
+           case .verificationFailed = state.apple,
+           !state.transactionEvidenceFailures.values.contains(.verification) {
+            state.apple = stableOfferingObservation
+        }
         recordRefreshFailure(failure)
     }
 
@@ -678,7 +687,7 @@ final class CloudAccountModel: ObservableObject {
             )
         }
         switch state.apple {
-        case .subscribing, .restoring:
+        case .subscribing, .restoring, .verificationFailed:
             state.apple = lastOffering.map(AppleCommerceObservation.offeringReady)
                 ?? .offeringUnconfigured
         default:

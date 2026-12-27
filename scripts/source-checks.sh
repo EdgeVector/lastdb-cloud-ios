@@ -959,10 +959,26 @@ requireCanonicalDeclaration(
 requireCanonicalDeclaration(
     path: accountPath,
     kind: "func_decl",
+    name: "recordStableEvidenceFailure(transactionID:failure:)",
+    owner: "CloudAccountModel",
+    canonical: "funcrecordStableEvidenceFailure(transactionID:UInt64,failure:CloudCheckFailure){letreplacedFailure=state.transactionEvidenceFailures.updateValue(failure,forKey:transactionID)ifreplacedFailure==.verification,failure!=.verification,case.verificationFailed=state.apple,!state.transactionEvidenceFailures.values.contains(.verification){state.apple=stableOfferingObservation}recordRefreshFailure(failure)}",
+    message: "canonical source must retire a replaced transaction verification notice only after sibling verification failures are absent"
+)
+requireCanonicalDeclaration(
+    path: accountPath,
+    kind: "func_decl",
     name: "clearResolvedStableEvidenceFailure(transactionID:)",
     owner: "CloudAccountModel",
     canonical: "funcclearResolvedStableEvidenceFailure(transactionID:UInt64){letresolvedFailure=state.transactionEvidenceFailures.removeValue(forKey:transactionID)guardresolvedFailure==.verification,case.verificationFailed=state.apple,!state.transactionEvidenceFailures.values.contains(.verification)else{return}state.apple=stableOfferingObservation}",
     message: "resolved evidence must clear only its matching Apple verification notice after sibling failures resolve"
+)
+requireCanonicalDeclaration(
+    path: accountPath,
+    kind: "func_decl",
+    name: "clearIdentityScopedState()",
+    owner: "CloudAccountModel",
+    canonical: "funcclearIdentityScopedState(){cancelUserOperation()ifletconfirmation=purchaseConfirmation{_=replaceConfirmation(token:confirmation.token,with:stableOfferingObservation)}switchstate.apple{case.subscribing,.restoring,.verificationFailed:state.apple=lastOffering.map(AppleCommerceObservation.offeringReady)??.offeringUnconfigureddefault:break}lastReceived=nilcommerceTarget=nilcommerceTargetGeneration=nilcommerceTargetEstablishmentEpoch=nilretryEvidenceAvailable=falsepolicyGeneration&+=1offeringApproved=falsequeuedRefreshReason=nilstate.transactionEvidenceFailures.removeAll()state.reconciliation=.idle}",
+    message: "canonical source must retire identity-scoped Apple activity and verification notices before clearing their provenance"
 )
 requireCanonicalDeclaration(
     path: accountPath,
