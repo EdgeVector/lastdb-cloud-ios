@@ -322,7 +322,7 @@ enum CloudAccountError: Error {
             return .timeout
         case .malformedReply, .invalidEndpoint:
             return .malformedReply
-        case .httpStatus(401, _):
+        case let .httpStatus(401, refusal) where refusal?.code == "auth_failed":
             return .authentication
         case .signedOut, .service, .credentialStore, .httpStatus:
             return .service
@@ -350,7 +350,40 @@ enum CloudAccountError: Error {
 
 struct CloudAPIRefusal: Decodable {
     let code: String
+    let message: String
+    let retryable: Bool
+    let retryAfterMilliseconds: UInt64?
+    let requestID: String?
     let field: String?
+    let check: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case code
+        case message
+        case retryable
+        case retryAfterMilliseconds = "retry_after_ms"
+        case requestID = "request_id"
+        case field
+        case check
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        code = try values.decode(String.self, forKey: .code)
+        message = try values.contains(.message)
+            ? values.decode(String.self, forKey: .message)
+            : ""
+        retryable = try values.contains(.retryable)
+            ? values.decode(Bool.self, forKey: .retryable)
+            : false
+        retryAfterMilliseconds = try values.decodeIfPresent(
+            UInt64.self,
+            forKey: .retryAfterMilliseconds
+        )
+        requestID = try values.decodeIfPresent(String.self, forKey: .requestID)
+        field = try values.decodeIfPresent(String.self, forKey: .field)
+        check = try values.decodeIfPresent(String.self, forKey: .check)
+    }
 }
 
 private final class CloudRedirectBlocker: NSObject, URLSessionTaskDelegate {
