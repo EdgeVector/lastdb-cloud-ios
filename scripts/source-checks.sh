@@ -74,6 +74,55 @@ if grep_files_report \
   exit 1
 fi
 
+simulator_proof="scripts/simulator-proof.sh"
+simulator_proof_source="$(<"$simulator_proof")"
+
+require_simulator_proof_fragment() {
+  local fragment="$1"
+  local message="$2"
+
+  if [[ "$simulator_proof_source" != *"$fragment"* ]]; then
+    printf '%s: %s\n' "$simulator_proof" "$message" >&2
+    exit 1
+  fi
+}
+
+require_simulator_proof_fragment \
+  $'xcodebuild_log="${RUNNER_TEMP}/lastdb-cloud-ios-xcodebuild.log"' \
+  "raw xcodebuild output must remain in the runner temporary directory"
+require_simulator_proof_fragment \
+  $'  build >"$xcodebuild_log" 2>&1\nxcodebuild_status=$?\nset -e' \
+  "xcodebuild stdout and stderr must be combined before its original status is captured"
+require_simulator_proof_fragment \
+  $'      marker = ": error: "\n      marker_position = index($0, marker)' \
+  "the deterministic Swift error selector is missing"
+require_simulator_proof_fragment \
+  $'      if (location !~ /\\.swift:[[:digit:]]+:[[:digit:]]+$/) {' \
+  "the Swift filename, line and column boundary is missing"
+require_simulator_proof_fragment \
+  $'      sub(/^.*\\//, "", location)\n      message = substr($0, marker_position + length(marker))\n      print location marker message\n      exit' \
+  "the selected Swift error must strip its source directory and stop after one line"
+require_simulator_proof_fragment \
+  $'  printf \'Raw xcodebuild output remains in the runner temporary directory.\\n\' >&2\n  exit "$xcodebuild_status"' \
+  "the failure path must report retention without a resolved path and return xcodebuild's status"
+
+if [[ "$(grep -Fc '$xcodebuild_log' "$simulator_proof")" -ne 2 ]] \
+  || grep -Eq '\.swift:.*: note:|Swift compiler note' "$simulator_proof"; then
+  printf '%s: hosted diagnostics must not expand the raw-log path or emit Swift notes\n' \
+    "$simulator_proof" >&2
+  exit 1
+fi
+
+require_simulator_proof_fragment \
+  $'if [[ $cleanup_status -ne 0 ]]; then\n    if [[ $proof_status -ne 0 ]]; then\n      printf \'Proof failed with status %s before simulator cleanup also failed.\\n\' "$proof_status" >&2\n      exit "$proof_status"\n    fi\n    exit "$cleanup_status"\n  fi\n\n  exit "$proof_status"\n}\ntrap \'cleanup "$?"\' EXIT' \
+  "proof failure and cleanup precedence changed"
+require_simulator_proof_fragment \
+  $'xcrun simctl install "$device_id" "$app_path"\nxcrun simctl launch "$device_id" "$bundle_id" --proof-stage-reporting' \
+  "the successful install and proof launch contract changed"
+require_simulator_proof_fragment \
+  $'printf \'%s\\n\' "$actual_stage" >"$proof_root/stage.txt"\n[[ "$actual_stage" == "$expected_stage" ]]\nxcrun simctl io "$device_id" screenshot "$proof_root/account-shell.png"' \
+  "the successful stage and proof artifact contract changed"
+
 swift - "${swift_source_files[@]}" <<'SWIFT'
 import Foundation
 

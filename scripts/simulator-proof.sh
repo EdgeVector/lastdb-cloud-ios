@@ -155,16 +155,20 @@ set -e
 
 if [[ $xcodebuild_status -ne 0 ]]; then
   swift_diagnostic="$(awk '
-    !found && /\.swift:[[:digit:]]+:[[:digit:]]+: error: / {
-      print
-      found = 1
-      next
-    }
-    found && /\.swift:[[:digit:]]+:[[:digit:]]+: note: / {
-      print
-      next
-    }
-    found && /\.swift:[[:digit:]]+:[[:digit:]]+: (error|warning): / {
+    {
+      marker = ": error: "
+      marker_position = index($0, marker)
+      if (marker_position == 0) {
+        next
+      }
+      location = substr($0, 1, marker_position - 1)
+      if (location !~ /\.swift:[[:digit:]]+:[[:digit:]]+$/) {
+        next
+      }
+      sub(/^[[:space:]]*/, "", location)
+      sub(/^.*\//, "", location)
+      message = substr($0, marker_position + length(marker))
+      print location marker message
       exit
     }
   ' "$xcodebuild_log" || true)"
@@ -174,7 +178,7 @@ if [[ $xcodebuild_status -ne 0 ]]; then
     printf 'xcodebuild failed with status %s; no Swift compiler diagnostic was found.\n' \
       "$xcodebuild_status" >&2
   fi
-  printf 'Raw xcodebuild output remains at %s.\n' "$xcodebuild_log" >&2
+  printf 'Raw xcodebuild output remains in the runner temporary directory.\n' >&2
   exit "$xcodebuild_status"
 fi
 
