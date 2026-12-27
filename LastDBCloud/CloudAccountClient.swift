@@ -9,6 +9,7 @@ final class CloudAccountModel: ObservableObject {
 
     private let client: CloudAccountClient
     private var lastReceived: CloudPaymentStatusObservation?
+    private var refreshInFlight = false
 
     init(client: CloudAccountClient = CloudAccountClient()) {
         self.client = client
@@ -61,6 +62,10 @@ final class CloudAccountModel: ObservableObject {
     }
 
     private func refresh(reason: CloudCheckReason) async {
+        guard !refreshInFlight else { return }
+        refreshInFlight = true
+        defer { refreshInFlight = false }
+
         state.reconciliation = .checking(reason: reason)
         do {
             let observation = try await client.paymentStatus()
