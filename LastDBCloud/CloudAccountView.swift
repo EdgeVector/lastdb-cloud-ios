@@ -87,12 +87,6 @@ struct CloudAccountView: View {
                     systemImage: "clock"
                 )
                 ActionButton("Done", action: actions.dismissAppleNotice)
-            case .verifiedUnfinishedAwaitingCloud:
-                StatusRow(
-                    title: "Apple confirmed the transaction",
-                    detail: "It remains unfinished while server reconciliation is pending.",
-                    systemImage: "checkmark.seal"
-                )
             case .verificationFailed:
                 StatusRow(
                     title: "Purchase couldn’t be verified",
@@ -252,11 +246,11 @@ struct CloudAccountView: View {
         LabeledContent("Payment failed", value: yesNo(response.paymentFailed))
         LabeledContent(
             "Billing after (ms)",
-            value: optionalMilliseconds(response.billingAfterMilliseconds)
+            value: String(response.billingAfterMilliseconds)
         )
         LabeledContent(
             "Free until (ms)",
-            value: optionalMilliseconds(response.freeUntilMilliseconds)
+            value: String(response.freeUntilMilliseconds)
         )
         LabeledContent("Received") {
             Text(observation.receivedAt, format: .dateTime.year().month().day().hour().minute())
@@ -265,10 +259,6 @@ struct CloudAccountView: View {
 
     private func yesNo(_ value: Bool) -> String {
         value ? "Yes" : "No"
-    }
-
-    private func optionalMilliseconds(_ value: Int64?) -> String {
-        value.map(String.init) ?? "Not supplied"
     }
 
     @ViewBuilder
@@ -422,7 +412,7 @@ private struct StatusRow: View {
     CloudAccountView(
         state: CloudCommerceState(
             identity: .signedIn(accountID: "preview-personal", accountLabel: "Personal Cloud"),
-            apple: .verifiedUnfinishedAwaitingCloud,
+            apple: .pending,
             reconciliation: .awaitingServer(lastReceived: nil)
         )
     )
