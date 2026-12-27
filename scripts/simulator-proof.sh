@@ -6,12 +6,28 @@ proof_root="${RUNNER_TEMP:?RUNNER_TEMP is required}/lastdb-cloud-ios-proof"
 derived_data="${RUNNER_TEMP}/lastdb-cloud-ios-derived-data"
 bundle_id="com.edgevector.lastdbcloud"
 expected_stage="account_shell_not_configured"
+device_name="LastDB Cloud CI ${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-0}"
 device_id=""
 summary_started=false
+
+mkdir -p "$proof_root"
+: >"$proof_root/stage.txt"
+
+device_record() {
+  xcrun simctl list devices --json | jq -c --arg device_id "$1" \
+    '[.devices | to_entries[]
+      | .key as $runtime_id
+      | .value[]
+      | select(.udid == $device_id)
+      | . + {runtimeIdentifier: $runtime_id}]
+     | first // null'
+}
 
 cleanup() {
   local proof_status="$1"
   local cleanup_status=0
+  local current_device=""
+  local current_name=""
   local device_state=""
   local shutdown_status=0
   local delete_status=0
@@ -20,54 +36,61 @@ cleanup() {
   set +e
 
   if [[ -n "$device_id" ]]; then
-    if ! device_state="$(xcrun simctl list devices --json 2>/dev/null | jq -r --arg device_id "$device_id" \
-      '[.. | objects | select(.udid? == $device_id)] | first | .state // empty')"; then
+    if ! current_device="$(device_record "$device_id" 2>/dev/null)"; then
       printf 'Failed to read simulator state during cleanup for %s.\n' "$device_id" >&2
       cleanup_status=1
-    elif [[ -z "$device_state" ]]; then
+    elif [[ "$current_device" == null ]]; then
       printf 'Could not find job-owned simulator %s at the start of cleanup.\n' "$device_id" >&2
       cleanup_status=1
-    fi
-
-    if [[ "$device_state" != "Shutdown" ]]; then
-      xcrun simctl shutdown "$device_id" >/dev/null 2>&1
-      shutdown_status=$?
-      if [[ $shutdown_status -ne 0 ]]; then
-        printf 'Failed to shut down simulator %s (status %s).\n' "$device_id" "$shutdown_status" >&2
+    else
+      current_name="$(jq -r '.name // empty' <<<"$current_device")"
+      device_state="$(jq -r '.state // empty' <<<"$current_device")"
+      if [[ "$current_name" != "$device_name" ]]; then
+        printf 'Refusing to clean up simulator %s because its name is %s, not %s.\n' \
+          "$device_id" "${current_name:-absent}" "$device_name" >&2
         cleanup_status=1
-      fi
-      if ! device_state="$(xcrun simctl list devices --json 2>/dev/null | jq -r --arg device_id "$device_id" \
-        '[.. | objects | select(.udid? == $device_id)] | first | .state // empty')" \
-        || [[ "$device_state" != "Shutdown" ]]; then
-        printf 'Failed to verify simulator shutdown for %s (shutdown status %s, state %s).\n' \
-          "$device_id" "$shutdown_status" "${device_state:-absent}" >&2
-        cleanup_status=1
-      fi
-    fi
+      else
+        if [[ "$device_state" != "Shutdown" ]]; then
+          xcrun simctl shutdown "$device_id" >/dev/null 2>&1
+          shutdown_status=$?
+          if [[ $shutdown_status -ne 0 ]]; then
+            printf 'Failed to shut down simulator %s (status %s).\n' "$device_id" "$shutdown_status" >&2
+            cleanup_status=1
+          fi
+          if ! current_device="$(device_record "$device_id" 2>/dev/null)" \
+            || [[ "$current_device" == null ]] \
+            || [[ "$(jq -r '.name // empty' <<<"$current_device")" != "$device_name" ]] \
+            || [[ "$(jq -r '.state // empty' <<<"$current_device")" != "Shutdown" ]]; then
+            printf 'Failed to verify shutdown of job-owned simulator %s (shutdown status %s).\n' \
+              "$device_id" "$shutdown_status" >&2
+            cleanup_status=1
+          fi
+        fi
 
-    xcrun simctl delete "$device_id" >/dev/null 2>&1
-    delete_status=$?
-    if [[ $delete_status -ne 0 ]]; then
-      printf 'Failed to delete simulator %s (status %s).\n' "$device_id" "$delete_status" >&2
-      cleanup_status=1
-    fi
+        xcrun simctl delete "$device_id" >/dev/null 2>&1
+        delete_status=$?
+        if [[ $delete_status -ne 0 ]]; then
+          printf 'Failed to delete simulator %s (status %s).\n' "$device_id" "$delete_status" >&2
+          cleanup_status=1
+        fi
 
-    if ! device_state="$(xcrun simctl list devices --json 2>/dev/null | jq -r --arg device_id "$device_id" \
-      '[.. | objects | select(.udid? == $device_id)] | first | .state // empty')" \
-      || [[ -n "$device_state" ]]; then
-      printf 'Failed to verify simulator deletion for %s (delete status %s, state %s).\n' \
-        "$device_id" "$delete_status" "${device_state:-unknown}" >&2
-      cleanup_status=1
-    elif [[ $cleanup_status -eq 0 ]]; then
-      if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
-        if [[ "$summary_started" == true ]]; then
-          printf '\n- Cleanup verified: the job-owned simulator was shut down and removed.\n' >>"$GITHUB_STEP_SUMMARY"
-        else
-          printf '## Simulator proof cleanup\n\n- Cleanup verified: the job-owned simulator was shut down and removed.\n' \
-            >>"$GITHUB_STEP_SUMMARY"
+        if ! current_device="$(device_record "$device_id" 2>/dev/null)" \
+          || [[ "$current_device" != null ]]; then
+          printf 'Failed to verify simulator deletion for %s (delete status %s).\n' \
+            "$device_id" "$delete_status" >&2
+          cleanup_status=1
+        elif [[ $cleanup_status -eq 0 ]]; then
+          if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            if [[ "$summary_started" == true ]]; then
+              printf '\n- Cleanup verified: the job-owned simulator was shut down and removed.\n' >>"$GITHUB_STEP_SUMMARY"
+            else
+              printf '## Simulator proof cleanup\n\n- Cleanup verified: the job-owned simulator was shut down and removed.\n' \
+                >>"$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+          printf 'Verified removal of job-owned simulator %s.\n' "$device_id"
         fi
       fi
-      printf 'Verified removal of job-owned simulator %s.\n' "$device_id"
     fi
   fi
 
@@ -83,14 +106,36 @@ cleanup() {
 }
 trap 'cleanup "$?"' EXIT
 
-mkdir -p "$proof_root"
-
-runtime_id="$(xcrun simctl list runtimes --json | jq -r '[.runtimes[] | select(.isAvailable and (.identifier | contains("iOS")))] | last | .identifier')"
-device_type="$(xcrun simctl list devicetypes --json | jq -r '[.devicetypes[] | select(.identifier | contains("iPhone"))] | last | .identifier')"
+runtime_id="$(xcrun simctl list runtimes --json | jq -r \
+  '[.runtimes[] | select(.isAvailable and (.identifier | contains("iOS")))]
+   | sort_by(.version | split(".") | map(tonumber)) | last | .identifier // empty')"
 [[ -n "$runtime_id" && "$runtime_id" != null ]]
+device_type="$(xcrun simctl list devices available --json | jq -r --arg runtime_id "$runtime_id" \
+  '[.devices[$runtime_id][]?
+    | select(.isAvailable != false)
+    | .deviceTypeIdentifier
+    | select(startswith("com.apple.CoreSimulator.SimDeviceType.iPhone-"))]
+   | unique | sort | first // empty')"
 [[ -n "$device_type" && "$device_type" != null ]]
 
-device_id="$(xcrun simctl create "LastDB Cloud CI ${GITHUB_RUN_ID:-local}" "$device_type" "$runtime_id")"
+created_device_id=""
+if ! created_device_id="$(xcrun simctl create "$device_name" "$device_type" "$runtime_id" 2>&1)"; then
+  printf 'Failed to create the job-owned simulator: %s\n' "$created_device_id" >&2
+  exit 1
+fi
+if [[ ! "$created_device_id" =~ ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$ ]]; then
+  printf 'Simulator creation returned an invalid UDID: %s\n' "$created_device_id" >&2
+  exit 1
+fi
+device_id="$created_device_id"
+created_device="$(device_record "$device_id")"
+if [[ "$created_device" == null ]] \
+  || [[ "$(jq -r '.name // empty' <<<"$created_device")" != "$device_name" ]] \
+  || [[ "$(jq -r '.deviceTypeIdentifier // empty' <<<"$created_device")" != "$device_type" ]] \
+  || [[ "$(jq -r '.runtimeIdentifier // empty' <<<"$created_device")" != "$runtime_id" ]]; then
+  printf 'Created simulator %s did not match the requested job-owned device.\n' "$device_id" >&2
+  exit 1
+fi
 xcrun simctl boot "$device_id"
 xcrun simctl bootstatus "$device_id" -b
 
