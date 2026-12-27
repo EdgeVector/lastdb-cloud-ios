@@ -17,6 +17,35 @@ if rg -n \
   exit 1
 fi
 
+if rg -n \
+  '(URLSession|downloadTask|dataTask|Process\(|NSTask|dlopen|lastdb-device-v1\.|DeviceCode\(|devices add|publisher_sig)' \
+  LastDBCloud; then
+  echo "Catalog UI must not fetch, execute, or create a competing device or publisher flow." >&2
+  exit 1
+fi
+
+expected_devices_policy="$(cat <<'POLICY'
+    func support(for app: CompatibleApp) -> CompatibleAppSupport {
+        if incompatibleAppIDs.contains(app.id) {
+            return .incompatible
+        }
+        if app.id == "lastcorp" {
+            return .managedViaDevices
+        }
+        if !app.nativeApps.isEmpty {
+            return .nativeOnly
+        }
+        return .unknown
+    }
+POLICY
+)"
+actual_devices_policy="$(sed -n '/^    func support(for app: CompatibleApp) -> CompatibleAppSupport {$/,/^    }$/p' LastDBCloud/CompatibleAppCatalog.swift)"
+if [[ "$actual_devices_policy" != "$expected_devices_policy" ]] ||
+   rg -q '\bmanagedAppIDs\b' LastDBCloud/CompatibleAppCatalog.swift; then
+  echo "Only LastCorp may use the Devices managed-enable path, after incompatible precedence." >&2
+  exit 1
+fi
+
 if rg -n --hidden --glob '!.git/**' --glob '!scripts/source-checks.sh' '(XCTest|swift test|xcodebuild test|test-without-building)' .; then
   echo "Test source or commands are retired for this repository." >&2
   exit 1

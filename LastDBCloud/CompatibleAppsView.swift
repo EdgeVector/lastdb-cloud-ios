@@ -1,0 +1,235 @@
+import SwiftUI
+
+struct CompatibleAppActions {
+    /// Continue through the existing Devices/LastDBDevices App extend owner. This callback
+    /// does not create an identity, key, grant, code, or installation flow.
+    var extendUsingDevices: ((String) -> Void)?
+    /// Open a native-app address disclosed by the verified signed catalog.
+    var openSignedNativeApp: ((URL) -> Void)?
+    var retry: (() -> Void)?
+
+    static let unavailable = CompatibleAppActions()
+}
+
+struct CompatibleAppsView: View {
+    let state: CompatibleAppCatalogState
+    let policy: CompatibleAppPolicy
+    let actions: CompatibleAppActions
+
+    init(
+        state: CompatibleAppCatalogState = .notConfigured,
+        policy: CompatibleAppPolicy = .initial,
+        actions: CompatibleAppActions = .unavailable
+    ) {
+        self.state = state
+        self.policy = policy
+        self.actions = actions
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                content
+            }
+            .navigationTitle("Compatible apps")
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch state {
+        case .notConfigured:
+            catalogUnavailable(
+                title: "App catalog unavailable",
+                detail: "No signed catalog source is configured in this version.",
+                systemImage: "square.grid.2x2"
+            )
+        case .loading:
+            Section { CatalogProgressRow(title: "Checking compatible apps…") }
+        case let .offline(lastVerified):
+            catalogUnavailable(
+                title: "You’re offline",
+                detail: "Compatible apps can’t be confirmed right now.",
+                systemImage: "wifi.slash",
+                lastVerified: lastVerified
+            )
+        case let .failed(lastVerified):
+            catalogUnavailable(
+                title: "Couldn’t check compatible apps",
+                detail: "No app was enabled. Try again when the catalog is available.",
+                systemImage: "exclamationmark.icloud",
+                lastVerified: lastVerified
+            )
+        case .signatureInvalid:
+            catalogUnavailable(
+                title: "Catalog couldn’t be verified",
+                detail: "No app or download link is available from this response.",
+                systemImage: "exclamationmark.shield"
+            )
+        case let .verified(snapshot):
+            verifiedCatalog(snapshot)
+        }
+    }
+
+    @ViewBuilder
+    private func verifiedCatalog(_ snapshot: CompatibleAppCatalogSnapshot) -> some View {
+        if snapshot.apps.isEmpty {
+            Section {
+                CatalogStatusRow(
+                    title: "No compatible apps listed",
+                    detail: "The signed catalog is current, but it has no apps to show.",
+                    systemImage: "square.grid.2x2"
+                )
+            }
+        } else {
+            ForEach(snapshot.apps) { app in
+                appSection(app)
+            }
+        }
+        Section {
+            LabeledContent("Catalog checked") {
+                Text(snapshot.generatedAt, format: .dateTime.year().month().day().hour().minute())
+            }
+            Text("Only a current signed catalog can offer an action.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private func appSection(_ app: CompatibleApp) -> some View {
+        let support = policy.support(for: app)
+        Section {
+            switch support {
+            case .managedViaDevices:
+                CatalogStatusRow(
+                    title: "Ready to extend",
+                    detail: "Devices can add this app to your phone without sharing your main identity.",
+                    systemImage: "iphone.and.arrow.forward"
+                )
+                CatalogActionButton(
+                    "Continue with Devices",
+                    systemImage: "iphone.gen3",
+                    action: actions.extendUsingDevices.map { action in { action(app.id) } }
+                )
+                .accessibilityHint("Continues with the Devices App extend flow for this app.")
+            case .nativeOnly:
+                CatalogStatusRow(
+                    title: "Available as a native app",
+                    detail: "Use a publisher-provided link below.",
+                    systemImage: "arrow.up.forward.app"
+                )
+            case .incompatible:
+                CatalogStatusRow(
+                    title: "Not compatible with this phone",
+                    detail: "This app can’t be enabled here.",
+                    systemImage: "nosign"
+                )
+            case .unknown:
+                CatalogStatusRow(
+                    title: "Compatibility unknown",
+                    detail: "The signed catalog does not offer a supported action for this app.",
+                    systemImage: "questionmark.diamond"
+                )
+            }
+
+            if support != .incompatible {
+                ForEach(app.nativeApps) { link in
+                    CatalogActionButton(
+                        nativeActionTitle(link.platform),
+                        systemImage: link.platform == "ios" ? "apple.logo" : "arrow.up.forward.app",
+                        action: actions.openSignedNativeApp.map { action in { action(link.url) } }
+                    )
+                    .accessibilityHint("Opens the publisher’s signed \(link.platform) link outside LastDB Cloud.")
+                }
+            }
+        } header: {
+            Text(verbatim: app.name)
+        } footer: {
+            if support != .incompatible && !app.nativeApps.isEmpty {
+                Text("The publisher set these links. LastDB does not download or verify the linked app.")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func catalogUnavailable(
+        title: LocalizedStringKey,
+        detail: LocalizedStringKey,
+        systemImage: String,
+        lastVerified: CompatibleAppCatalogSnapshot? = nil
+    ) -> some View {
+        Section {
+            CatalogStatusRow(title: title, detail: detail, systemImage: systemImage)
+            if let lastVerified {
+                Text("A catalog was previously verified at \(lastVerified.generatedAt.formatted(date: .abbreviated, time: .shortened)), but saved status does not enable an app.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            CatalogActionButton("Try again", action: actions.retry)
+        }
+    }
+
+    private func nativeActionTitle(_ platform: String) -> LocalizedStringKey {
+        switch platform {
+        case "ios": "Open App Store"
+        case "macos": "Open Mac download"
+        default: "Open publisher link"
+        }
+    }
+}
+
+private struct CatalogActionButton: View {
+    let title: LocalizedStringKey
+    let systemImage: String?
+    let action: (() -> Void)?
+
+    init(_ title: LocalizedStringKey, systemImage: String? = nil, action: (() -> Void)?) {
+        self.title = title
+        self.systemImage = systemImage
+        self.action = action
+    }
+
+    var body: some View {
+        Button { action?() } label: {
+            if let systemImage { Label(title, systemImage: systemImage) } else { Text(title) }
+        }
+        .disabled(action == nil)
+    }
+}
+
+private struct CatalogProgressRow: View {
+    let title: LocalizedStringKey
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ProgressView().accessibilityHidden(true)
+            Text(title)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.updatesFrequently)
+    }
+}
+
+private struct CatalogStatusRow: View {
+    let title: LocalizedStringKey
+    let detail: LocalizedStringKey
+    let systemImage: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: systemImage)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(detail).font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+#Preview("Catalog unavailable") {
+    CompatibleAppsView()
+}
