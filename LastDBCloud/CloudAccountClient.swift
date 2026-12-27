@@ -145,7 +145,8 @@ actor CloudAccountClient {
                 method: "POST",
                 bearer: nil,
                 body: operation.body,
-                headers: ["Idempotency-Key": operation.idempotencyKey]
+                headers: ["Idempotency-Key": operation.idempotencyKey],
+                declaredRefusalStatuses: [400, 401, 409, 500, 503]
             )
         } catch let error as CloudAccountError {
             if error.endsRegistrationOperation {
@@ -182,7 +183,8 @@ actor CloudAccountClient {
             path: "/v5/auth/payments/status",
             method: "GET",
             bearer: apiKey,
-            body: nil
+            body: nil,
+            declaredRefusalStatuses: [401, 500, 503]
         )
         guard response.accountID == (try saved.expectedAccountID) else {
             throw CloudAccountError.malformedReply
@@ -223,7 +225,8 @@ actor CloudAccountClient {
         method: String,
         bearer: String?,
         body: Data?,
-        headers: [String: String] = [:]
+        headers: [String: String] = [:],
+        declaredRefusalStatuses: Set<Int>
     ) async throws -> Reply {
         guard let relativeURL = URL(string: path, relativeTo: Self.apiBaseURL) else {
             throw CloudAccountError.invalidEndpoint
@@ -273,7 +276,9 @@ actor CloudAccountClient {
                     data.append(byte)
                 }
                 guard http.statusCode == 200 else {
-                    let refusal = try? JSONDecoder().decode(CloudAPIRefusal.self, from: data)
+                    let refusal = declaredRefusalStatuses.contains(http.statusCode)
+                        ? try? JSONDecoder().decode(CloudAPIRefusal.self, from: data)
+                        : nil
                     guard Self.shouldRetry(status: http.statusCode, refusal: refusal) else {
                         retryNotBefore[path] = nil
                         throw CloudAccountError.httpStatus(http.statusCode, refusal)
