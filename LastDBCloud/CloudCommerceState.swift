@@ -14,26 +14,11 @@ struct CloudCommerceState {
 
 }
 
-enum CloudIdentityState {
+enum CloudIdentityState: Equatable {
     case signedOut
     case connecting
-    case signedIn(accountID: String, accountLabel: String)
-    case connectionFailed
-
-    var accountID: String? {
-        guard case let .signedIn(accountID, _) = self,
-              !accountID.isEmpty else {
-            return nil
-        }
-        return accountID
-    }
-
-    var accountLabel: String? {
-        guard case let .signedIn(_, accountLabel) = self else {
-            return nil
-        }
-        return accountLabel
-    }
+    case signedIn
+    case connectionFailed(CloudCheckFailure)
 }
 
 struct AppleOffering: Equatable {
@@ -78,6 +63,7 @@ enum CloudPrivacyPolicyState: Equatable {
 }
 
 enum CloudCheckReason: Equatable {
+    case connect
     case appleUpdate
     case foreground
     case manualRetry
@@ -86,6 +72,7 @@ enum CloudCheckReason: Equatable {
 }
 
 enum CloudCheckFailure: Equatable {
+    case authentication
     case offline
     case timeout
     case service
@@ -95,9 +82,10 @@ enum CloudCheckFailure: Equatable {
 
 enum CloudReconciliationState: Equatable {
     case idle
-    case checking(accountLabel: String, reason: CloudCheckReason)
+    case checking(reason: CloudCheckReason)
     case awaitingServer(lastReceived: CloudPaymentStatusObservation?)
-    case failed(kind: CloudCheckFailure, lastReceived: CloudPaymentStatusObservation?)
+    case stale(CloudPaymentStatusObservation, failure: CloudCheckFailure)
+    case failed(kind: CloudCheckFailure)
     case received(CloudPaymentStatusObservation, reason: CloudCheckReason)
 }
 
@@ -106,18 +94,98 @@ struct CloudPaymentStatusObservation: Equatable {
     let receivedAt: Date
 }
 
-/// Field-only mirror of the canonical `PaymentStatusResponse` at
-/// https://github.com/EdgeVector/lastdb/blob/0b6b5c743341c88cb97c1d29b74c585ba4055119/contracts/lastdb_cloud_api/src/auth.rs#L253-L279
-struct CloudPaymentStatusResponse: Equatable {
+/// Field-only mirror of the open canonical `PaymentStatusResponse`.
+struct CloudPaymentStatusResponse: Equatable, Decodable {
     let accountID: String
     let configured: Bool
-    let status: String
+    let status: CloudSubscriptionStatus
     let canCheckout: Bool
     let canManage: Bool
     let reviewRequired: Bool
     let paymentFailed: Bool
     let billingAfterMilliseconds: UInt64
     let freeUntilMilliseconds: UInt64
+
+    enum CodingKeys: String, CodingKey {
+        case accountID = "account_id"
+        case configured
+        case status
+        case canCheckout = "can_checkout"
+        case canManage = "can_manage"
+        case reviewRequired = "review_required"
+        case paymentFailed = "payment_failed"
+        case billingAfterMilliseconds = "billing_after_ms"
+        case freeUntilMilliseconds = "free_until_ms"
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        accountID = try values.decode(String.self, forKey: .accountID)
+        configured = try values.decode(Bool.self, forKey: .configured)
+        status = try values.decode(CloudSubscriptionStatus.self, forKey: .status)
+        canCheckout = try values.decode(Bool.self, forKey: .canCheckout)
+        canManage = try values.decode(Bool.self, forKey: .canManage)
+        reviewRequired = try values.decode(Bool.self, forKey: .reviewRequired)
+        paymentFailed = try values.decodeIfPresent(Bool.self, forKey: .paymentFailed) ?? false
+        billingAfterMilliseconds = try values.decodeIfPresent(
+            UInt64.self,
+            forKey: .billingAfterMilliseconds
+        ) ?? 0
+        freeUntilMilliseconds = try values.decodeIfPresent(
+            UInt64.self,
+            forKey: .freeUntilMilliseconds
+        ) ?? 0
+    }
+}
+
+enum CloudSubscriptionStatus: Equatable, Decodable {
+    case none
+    case pending
+    case active
+    case trialing
+    case pastDue
+    case unpaid
+    case canceled
+    case incomplete
+    case incompleteExpired
+    case checkoutExpired
+    case unavailable
+    case unknown
+
+    init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer().decode(String.self)
+        switch value {
+        case "none": self = .none
+        case "pending": self = .pending
+        case "active": self = .active
+        case "trialing": self = .trialing
+        case "past_due": self = .pastDue
+        case "unpaid": self = .unpaid
+        case "canceled": self = .canceled
+        case "incomplete": self = .incomplete
+        case "incomplete_expired": self = .incompleteExpired
+        case "checkout_expired": self = .checkoutExpired
+        case "unavailable": self = .unavailable
+        default: self = .unknown
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .none: "No subscription"
+        case .pending: "Pending"
+        case .active: "Active"
+        case .trialing: "Trial"
+        case .pastDue: "Past due"
+        case .unpaid: "Unpaid"
+        case .canceled: "Canceled"
+        case .incomplete: "Incomplete"
+        case .incompleteExpired: "Incomplete checkout expired"
+        case .checkoutExpired: "Checkout expired"
+        case .unavailable: "Unavailable"
+        case .unknown: "Unknown"
+        }
+    }
 }
 
 struct CloudCommerceActions {
@@ -128,6 +196,24 @@ struct CloudCommerceActions {
     var dismissAppleNotice: (() -> Void)?
     var retryApple: (() -> Void)?
     var retryCloud: (() -> Void)?
+
+    init(
+        connect: (() -> Void)? = nil,
+        subscribe: (() -> Void)? = nil,
+        manage: (() -> Void)? = nil,
+        restore: (() -> Void)? = nil,
+        dismissAppleNotice: (() -> Void)? = nil,
+        retryApple: (() -> Void)? = nil,
+        retryCloud: (() -> Void)? = nil
+    ) {
+        self.connect = connect
+        self.subscribe = subscribe
+        self.manage = manage
+        self.restore = restore
+        self.dismissAppleNotice = dismissAppleNotice
+        self.retryApple = retryApple
+        self.retryCloud = retryCloud
+    }
 
     static let unavailable = CloudCommerceActions()
 }

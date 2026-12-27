@@ -1,0 +1,449 @@
+import CryptoKit
+import Combine
+import Foundation
+import Security
+
+@MainActor
+final class CloudAccountModel: ObservableObject {
+    @Published private(set) var state = CloudCommerceState.notConfigured
+
+    private let client: CloudAccountClient
+    private var lastReceived: CloudPaymentStatusObservation?
+
+    init(client: CloudAccountClient = CloudAccountClient()) {
+        self.client = client
+        Task { await restoreSavedConnection() }
+    }
+
+    var actions: CloudCommerceActions {
+        CloudCommerceActions(
+            connect: { [weak self] in self?.startConnection() },
+            retryCloud: state.identity == .signedIn
+                ? { [weak self] in self?.startRefresh(reason: .manualRetry) }
+                : nil
+        )
+    }
+
+    private func restoreSavedConnection() async {
+        do {
+            guard try await client.hasSavedConnection() else {
+                state.identity = .signedOut
+                return
+            }
+            state.identity = .signedIn
+            await refresh(reason: .foreground)
+        } catch {
+            state.identity = .connectionFailed(.unknown)
+        }
+    }
+
+    private func startConnection() {
+        guard state.identity != .connecting else { return }
+        Task { await connect() }
+    }
+
+    private func connect() async {
+        state.identity = .connecting
+        do {
+            try await client.connect()
+            state.identity = .signedIn
+            await refresh(reason: .connect)
+        } catch let error as CloudAccountError {
+            state.identity = .connectionFailed(error.checkFailure)
+        } catch {
+            state.identity = .connectionFailed(.unknown)
+        }
+    }
+
+    private func startRefresh(reason: CloudCheckReason) {
+        guard state.identity == .signedIn else { return }
+        Task { await refresh(reason: reason) }
+    }
+
+    private func refresh(reason: CloudCheckReason) async {
+        state.reconciliation = .checking(reason: reason)
+        do {
+            let observation = try await client.paymentStatus()
+            lastReceived = observation
+            state.reconciliation = .received(observation, reason: reason)
+        } catch let error as CloudAccountError {
+            if error.checkFailure == .authentication {
+                state.identity = .connectionFailed(.authentication)
+            }
+            recordRefreshFailure(error.checkFailure)
+        } catch {
+            recordRefreshFailure(.unknown)
+        }
+    }
+
+    private func recordRefreshFailure(_ failure: CloudCheckFailure) {
+        if let lastReceived {
+            state.reconciliation = .stale(lastReceived, failure: failure)
+        } else {
+            state.reconciliation = .failed(kind: failure)
+        }
+    }
+}
+
+actor CloudAccountClient {
+    private static let apiBaseURL = URL(string: "https://api.lastdb.com")!
+    private static let maximumReplyBytes = 65_536
+
+    private let credentials = CloudCredentialStore()
+    private let redirectBlocker: CloudRedirectBlocker
+    private let session: URLSession
+
+    init() {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.timeoutIntervalForRequest = 30
+        configuration.timeoutIntervalForResource = 30
+        let redirectBlocker = CloudRedirectBlocker()
+        self.redirectBlocker = redirectBlocker
+        session = URLSession(
+            configuration: configuration,
+            delegate: redirectBlocker,
+            delegateQueue: nil
+        )
+    }
+
+    func hasSavedConnection() throws -> Bool {
+        try credentials.load()?.apiKey != nil
+    }
+
+    func connect() async throws {
+        var saved = try credentials.load() ?? CloudCredentials.fresh()
+        try credentials.save(saved)
+        let request = try registrationRequest(identity: saved)
+        let reply: RegistrationReply = try await exchange(
+            path: "/v5/auth/cli/register",
+            method: "POST",
+            bearer: nil,
+            body: request.body,
+            headers: ["Idempotency-Key": UUID().uuidString]
+        )
+
+        guard reply.accountID == (try saved.expectedAccountID),
+              Self.validAPIKey(reply.apiKey) else {
+            throw CloudAccountError.malformedReply
+        }
+
+        saved.apiKey = reply.apiKey
+        try credentials.save(saved)
+    }
+
+    func paymentStatus() async throws -> CloudPaymentStatusObservation {
+        guard let saved = try credentials.load(),
+              let apiKey = saved.apiKey else {
+            throw CloudAccountError.signedOut
+        }
+        let response: CloudPaymentStatusResponse = try await exchange(
+            path: "/v5/auth/payments/status",
+            method: "GET",
+            bearer: apiKey,
+            body: nil
+        )
+        guard response.accountID == saved.expectedAccountID else {
+            throw CloudAccountError.malformedReply
+        }
+        return CloudPaymentStatusObservation(response: response, receivedAt: Date())
+    }
+
+    private func registrationRequest(identity: CloudCredentials) throws -> RegistrationRequest {
+        let timestamp = Int64(Date().timeIntervalSince1970)
+        let nonce = try Self.randomBytes(count: 16).hexLowercased
+        let message = RegistrationMessage(
+            deviceID: identity.deviceID,
+            environment: "prod",
+            nonce: nonce,
+            publicKey: try identity.publicKey.hexLowercased,
+            timestamp: timestamp
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let messageBytes = try encoder.encode(message)
+        var signedBytes = Data("cloud.register".utf8)
+        signedBytes.append(0)
+        signedBytes.append(messageBytes)
+        let signature = try identity.privateKey.signature(for: signedBytes)
+        let request = RegistrationRequest(
+            deviceID: message.deviceID,
+            environment: message.environment,
+            nonce: message.nonce,
+            publicKey: message.publicKey,
+            signature: signature.base64EncodedString(),
+            timestamp: message.timestamp
+        )
+        return try RegistrationRequest(request, body: encoder.encode(request))
+    }
+
+    private func exchange<Reply: Decodable>(
+        path: String,
+        method: String,
+        bearer: String?,
+        body: Data?,
+        headers: [String: String] = [:]
+    ) async throws -> Reply {
+        guard let url = URL(string: path, relativeTo: Self.apiBaseURL),
+              url.scheme == "https",
+              url.host == Self.apiBaseURL.host else {
+            throw CloudAccountError.invalidEndpoint
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.httpBody = body
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if body != nil {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        if let bearer {
+            request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
+        }
+        for (name, value) in headers {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
+
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse,
+                  http.url == url else {
+                throw CloudAccountError.malformedReply
+            }
+            guard data.count <= Self.maximumReplyBytes else {
+                throw CloudAccountError.malformedReply
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                throw CloudAccountError.httpStatus(http.statusCode)
+            }
+            do {
+                return try JSONDecoder().decode(Reply.self, from: data)
+            } catch {
+                throw CloudAccountError.malformedReply
+            }
+        } catch let error as CloudAccountError {
+            throw error
+        } catch let error as URLError {
+            switch error.code {
+            case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed:
+                throw CloudAccountError.offline
+            case .timedOut:
+                throw CloudAccountError.timeout
+            default:
+                throw CloudAccountError.service
+            }
+        } catch {
+            throw CloudAccountError.service
+        }
+    }
+
+    private static func randomBytes(count: Int) throws -> Data {
+        var bytes = [UInt8](repeating: 0, count: count)
+        guard SecRandomCopyBytes(kSecRandomDefault, count, &bytes) == errSecSuccess else {
+            throw CloudAccountError.credentialStore
+        }
+        return Data(bytes)
+    }
+
+    private static func validAPIKey(_ value: String) -> Bool {
+        (1...128).contains(value.utf8.count)
+            && value.unicodeScalars.allSatisfy { (33...126).contains($0.value) }
+    }
+}
+
+enum CloudAccountError: Error {
+    case signedOut
+    case offline
+    case timeout
+    case service
+    case malformedReply
+    case invalidEndpoint
+    case credentialStore
+    case httpStatus(Int)
+
+    var checkFailure: CloudCheckFailure {
+        switch self {
+        case .offline:
+            return .offline
+        case .timeout:
+            return .timeout
+        case .malformedReply, .invalidEndpoint:
+            return .malformedReply
+        case .httpStatus(401):
+            return .authentication
+        case .signedOut, .service, .credentialStore, .httpStatus:
+            return .service
+        }
+    }
+}
+
+private final class CloudRedirectBlocker: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}
+
+private struct RegistrationMessage: Encodable {
+    let deviceID: String
+    let environment: String
+    let nonce: String
+    let publicKey: String
+    let timestamp: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case deviceID = "device_id"
+        case environment
+        case nonce
+        case publicKey = "public_key"
+        case timestamp
+    }
+}
+
+private struct RegistrationRequest: Encodable {
+    let deviceID: String
+    let environment: String
+    let nonce: String
+    let publicKey: String
+    let signature: String
+    let timestamp: Int64
+    fileprivate let body: Data
+
+    init(
+        deviceID: String,
+        environment: String,
+        nonce: String,
+        publicKey: String,
+        signature: String,
+        timestamp: Int64
+    ) {
+        self.deviceID = deviceID
+        self.environment = environment
+        self.nonce = nonce
+        self.publicKey = publicKey
+        self.signature = signature
+        self.timestamp = timestamp
+        body = Data()
+    }
+
+    init(_ request: RegistrationRequest, body: Data) {
+        deviceID = request.deviceID
+        environment = request.environment
+        nonce = request.nonce
+        publicKey = request.publicKey
+        signature = request.signature
+        timestamp = request.timestamp
+        self.body = body
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case deviceID = "device_id"
+        case environment
+        case nonce
+        case publicKey = "public_key"
+        case signature
+        case timestamp
+    }
+}
+
+private struct RegistrationReply: Decodable {
+    let apiKey: String
+    let accountID: String
+
+    enum CodingKeys: String, CodingKey {
+        case apiKey = "api_key"
+        case accountID = "account_id"
+    }
+}
+
+private struct CloudCredentials: Codable {
+    let privateKeyData: Data
+    let deviceID: String
+    var apiKey: String?
+
+    static func fresh() -> CloudCredentials {
+        CloudCredentials(
+            privateKeyData: Curve25519.Signing.PrivateKey().rawRepresentation,
+            deviceID: UUID().uuidString.lowercased(),
+            apiKey: nil
+        )
+    }
+
+    var privateKey: Curve25519.Signing.PrivateKey {
+        get throws {
+            try Curve25519.Signing.PrivateKey(rawRepresentation: privateKeyData)
+        }
+    }
+
+    var publicKey: Data {
+        get throws {
+            try privateKey.publicKey.rawRepresentation
+        }
+    }
+
+    var expectedAccountID: String {
+        get throws {
+            Data(SHA256.hash(data: try publicKey).prefix(16)).hexLowercased
+        }
+    }
+}
+
+private struct CloudCredentialStore {
+    private let service = "com.edgevector.lastdbcloud.cloud-account"
+    private let account = "native-identity-v1"
+
+    func load() throws -> CloudCredentials? {
+        var query = baseQuery
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound {
+            return nil
+        }
+        guard status == errSecSuccess, let data = result as? Data else {
+            throw CloudAccountError.credentialStore
+        }
+        do {
+            return try JSONDecoder().decode(CloudCredentials.self, from: data)
+        } catch {
+            throw CloudAccountError.credentialStore
+        }
+    }
+
+    func save(_ value: CloudCredentials) throws {
+        let data = try JSONEncoder().encode(value)
+        let status = SecItemUpdate(
+            baseQuery as CFDictionary,
+            [kSecValueData as String: data] as CFDictionary
+        )
+        if status == errSecItemNotFound {
+            var item = baseQuery
+            item[kSecValueData as String] = data
+            item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else {
+                throw CloudAccountError.credentialStore
+            }
+        } else if status != errSecSuccess {
+            throw CloudAccountError.credentialStore
+        }
+    }
+
+    private var baseQuery: [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+    }
+}
+
+private extension Data {
+    var hexLowercased: String {
+        map { String(format: "%02x", $0) }.joined()
+    }
+}

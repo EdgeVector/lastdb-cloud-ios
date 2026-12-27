@@ -2,11 +2,13 @@ import SwiftUI
 
 @main
 struct LastDBCloudApp: App {
+    @StateObject private var account = CloudAccountModel()
+
     var body: some Scene {
         WindowGroup {
             ProofStageReportingView(.accountShellNotConfigured) {
                 TabView {
-                    CloudAccountView()
+                    CloudAccountView(state: account.state, actions: account.actions)
                         .tabItem { Label("Cloud", systemImage: "cloud") }
                     CompatibleAppsView()
                         .tabItem { Label("Apps", systemImage: "square.grid.2x2") }

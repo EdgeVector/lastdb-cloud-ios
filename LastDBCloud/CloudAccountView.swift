@@ -32,7 +32,7 @@ struct CloudAccountView: View {
             case .signedOut:
                 StatusRow(
                     title: "Not connected",
-                    detail: "LastDB Cloud account connection is not configured in this version.",
+                    detail: "Connect this device to a LastDB Cloud account.",
                     systemImage: "person.crop.circle"
                 )
                 ActionButton(
@@ -40,21 +40,17 @@ struct CloudAccountView: View {
                     systemImage: "person.badge.plus",
                     action: actions.connect
                 )
-                .accessibilityHint("Account connection is unavailable in this version.")
+                .accessibilityHint("Creates or reconnects this device’s LastDB Cloud account.")
             case .connecting:
                 ProgressRow(title: "Connecting to LastDB Cloud…")
-            case let .signedIn(_, accountLabel):
+            case .signedIn:
                 StatusRow(
-                    verbatimTitle: accountLabel,
-                    detail: "Connected LastDB Cloud account",
+                    title: "Connected",
+                    detail: "This device is signed in to LastDB Cloud.",
                     systemImage: "person.crop.circle.fill"
                 )
-            case .connectionFailed:
-                StatusRow(
-                    title: "Couldn’t connect",
-                    detail: "Your account is unchanged. Check your connection and try again.",
-                    systemImage: "wifi.exclamationmark"
-                )
+            case let .connectionFailed(failure):
+                cloudFailure(failure)
                 ActionButton("Try connecting again", action: actions.connect)
             }
         }
@@ -129,8 +125,8 @@ struct CloudAccountView: View {
                     detail: "No server response has been received.",
                     systemImage: "cloud"
                 )
-            case let .checking(accountLabel, _):
-                ProgressRow(title: "Checking with LastDB Cloud…", detail: accountLabel)
+            case .checking:
+                ProgressRow(title: "Checking with LastDB Cloud…")
             case let .awaitingServer(lastReceived):
                 StatusRow(
                     title: "Waiting for LastDB Cloud",
@@ -144,9 +140,12 @@ struct CloudAccountView: View {
                     systemImage: "gearshape",
                     action: actions.manage
                 )
-            case let .failed(kind, lastReceived):
-                cloudFailure(kind)
+            case let .stale(lastReceived, failure):
+                cloudFailure(failure)
                 lastReceivedRow(lastReceived)
+                ActionButton("Try again", action: actions.retryCloud)
+            case let .failed(kind):
+                cloudFailure(kind)
                 ActionButton("Try again", action: actions.retryCloud)
             case let .received(observation, _):
                 paymentStatusRows(observation)
@@ -233,27 +232,32 @@ struct CloudAccountView: View {
             detail: "The latest raw server fields are shown below.",
             systemImage: "cloud"
         )
-        LabeledContent("Account ID") {
-            Text(verbatim: response.accountID.isEmpty ? "Not supplied" : "Returned (hidden)")
-        }
         LabeledContent("Configured", value: yesNo(response.configured))
         LabeledContent("Status") {
-            Text(verbatim: response.status)
+            Text(verbatim: response.status.displayName)
         }
         LabeledContent("Can checkout", value: yesNo(response.canCheckout))
         LabeledContent("Can manage", value: yesNo(response.canManage))
         LabeledContent("Review required", value: yesNo(response.reviewRequired))
         LabeledContent("Payment failed", value: yesNo(response.paymentFailed))
-        LabeledContent(
-            "Billing after (ms)",
-            value: String(response.billingAfterMilliseconds)
-        )
-        LabeledContent(
-            "Free until (ms)",
-            value: String(response.freeUntilMilliseconds)
-        )
+        cloudDateRow("Billing deadline", milliseconds: response.billingAfterMilliseconds)
+        cloudDateRow("Free period ends", milliseconds: response.freeUntilMilliseconds)
         LabeledContent("Received") {
             Text(observation.receivedAt, format: .dateTime.year().month().day().hour().minute())
+        }
+    }
+
+    @ViewBuilder
+    private func cloudDateRow(_ label: LocalizedStringKey, milliseconds: UInt64) -> some View {
+        if milliseconds > 0 {
+            LabeledContent(label) {
+                Text(
+                    Date(timeIntervalSince1970: TimeInterval(milliseconds) / 1_000),
+                    format: .dateTime.year().month().day().hour().minute()
+                )
+            }
+        } else {
+            LabeledContent(label, value: "Not reported")
         }
     }
 
@@ -264,6 +268,12 @@ struct CloudAccountView: View {
     @ViewBuilder
     private func cloudFailure(_ failure: CloudCheckFailure) -> some View {
         switch failure {
+        case .authentication:
+            StatusRow(
+                title: "Cloud connection expired",
+                detail: "LastDB Cloud no longer accepts this device’s saved connection. Connect again.",
+                systemImage: "person.crop.circle.badge.exclamationmark"
+            )
         case .offline:
             StatusRow(
                 title: "You’re offline",
@@ -297,7 +307,7 @@ struct CloudAccountView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Previous server response")
                     .font(.subheadline.weight(.semibold))
-                Text(verbatim: observation.response.status)
+                Text(verbatim: observation.response.status.displayName)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 Text(observation.receivedAt, format: .dateTime.year().month().day().hour().minute())
@@ -411,7 +421,7 @@ private struct StatusRow: View {
 #Preview("Waiting for Cloud") {
     CloudAccountView(
         state: CloudCommerceState(
-            identity: .signedIn(accountID: "preview-personal", accountLabel: "Personal Cloud"),
+            identity: .signedIn,
             apple: .pending,
             reconciliation: .awaitingServer(lastReceived: nil)
         )
