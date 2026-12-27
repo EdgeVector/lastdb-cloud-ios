@@ -31,7 +31,9 @@ private struct LastDBCloudRootView: View {
 }
 
 private struct LiveAccountRootView: View {
-    @StateObject private var account = CloudAccountModel()
+    @StateObject private var account = CloudAccountModel(
+        commerce: .unconfigured()
+    )
 
     var body: some View {
         AccountTabs(state: account.state, actions: account.actions)

@@ -4,12 +4,14 @@ struct CloudCommerceState {
     var identity: CloudIdentityState
     var apple: AppleCommerceObservation
     var reconciliation: CloudReconciliationState
+    var transactionEvidenceFailures: [UInt64: CloudCheckFailure] = [:]
     var privacyPolicy: CloudPrivacyPolicyState = .notConfigured
 
     static let notConfigured = CloudCommerceState(
         identity: .signedOut,
-        apple: .offeringUnavailable,
-        reconciliation: .idle
+        apple: .offeringUnconfigured,
+        reconciliation: .idle,
+        transactionEvidenceFailures: [:]
     )
 
 }
@@ -17,8 +19,18 @@ struct CloudCommerceState {
 enum CloudIdentityState: Equatable {
     case signedOut
     case connecting
-    case signedIn
+    case signedIn(accountLabel: String?)
     case connectionFailed(CloudCheckFailure)
+
+    var isSignedIn: Bool {
+        if case .signedIn = self { return true }
+        return false
+    }
+
+    var accountLabel: String? {
+        guard case let .signedIn(label) = self else { return nil }
+        return label
+    }
 }
 
 struct AppleOffering: Equatable {
@@ -28,16 +40,31 @@ struct AppleOffering: Equatable {
     let renewalDescription: String
 }
 
+struct StoreKitPurchaseConfirmation: Equatable {
+    let token: UUID
+    let offering: AppleOffering
+    let accountLabel: String
+    let authorization: StoreKitActionAuthorization
+}
+
 enum AppleCommerceObservation: Equatable {
     case offeringLoading
     case offeringReady(AppleOffering)
-    case offeringUnavailable
+    case offeringUnconfigured
+    case productNotReturned
+    case offeringLoadFailed(AppleProductLoadFailure)
+    case offeringLoadUnknown
+    case confirming(StoreKitPurchaseConfirmation)
     case subscribing(AppleOffering)
     case pending
     case verificationFailed
     case cancelled(returningTo: AppleCommerceStableObservation)
     case restoring
     case nothingToRestore
+    case restoreConflict
+    case restoreEvidencePending
+    case restoreAcceptedAwaitingUsable
+    case restoreEvidenceFailed(CloudCheckFailure)
     case failed
 
     var presentationState: AppleCommerceObservation {
@@ -45,7 +72,7 @@ enum AppleCommerceObservation: Equatable {
         case let .cancelled(.offeringReady(offering)):
             return .offeringReady(offering)
         case .cancelled(.offeringUnavailable):
-            return .offeringUnavailable
+            return .offeringUnconfigured
         default:
             return self
         }
@@ -55,6 +82,11 @@ enum AppleCommerceObservation: Equatable {
 enum AppleCommerceStableObservation: Equatable {
     case offeringReady(AppleOffering)
     case offeringUnavailable
+}
+
+enum AppleProductLoadFailure: Equatable {
+    case offline
+    case service
 }
 
 enum CloudPrivacyPolicyState: Equatable {
@@ -77,6 +109,8 @@ enum CloudCheckFailure: Equatable {
     case timeout
     case service
     case malformedReply
+    case accountConflict
+    case verification
     case unknown
 }
 
@@ -84,6 +118,8 @@ enum CloudReconciliationState: Equatable {
     case idle
     case checking(reason: CloudCheckReason)
     case awaitingServer(lastReceived: CloudPaymentStatusObservation?)
+    case acceptedAwaitingUsable(lastReceived: CloudPaymentStatusObservation?)
+    case evidencePending(lastReceived: CloudPaymentStatusObservation?, failure: CloudCheckFailure)
     case stale(CloudPaymentStatusObservation, failure: CloudCheckFailure)
     case failed(kind: CloudCheckFailure)
     case received(CloudPaymentStatusObservation, reason: CloudCheckReason)
@@ -92,6 +128,8 @@ enum CloudReconciliationState: Equatable {
 struct CloudPaymentStatusObservation: Equatable {
     let response: CloudPaymentStatusResponse
     let receivedAt: Date
+    let generation: UInt64
+    let identityEpoch: UInt64
 }
 
 /// Field-only mirror of the open canonical `PaymentStatusResponse`.
@@ -121,7 +159,7 @@ struct CloudPaymentStatusResponse: Equatable, Decodable {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         accountID = try values.decode(String.self, forKey: .accountID)
-        configured = try values.decode(Bool.self, forKey: .configured)
+        configured = try values.decode(Bool.self, forKey: CodingKeys.configured)
         status = try values.decode(CloudSubscriptionStatus.self, forKey: .status)
         canCheckout = try values.decode(Bool.self, forKey: .canCheckout)
         canManage = try values.decode(Bool.self, forKey: .canManage)
@@ -193,8 +231,12 @@ struct CloudCommerceActions {
     var subscribe: (() -> Void)?
     var manage: (() -> Void)?
     var restore: (() -> Void)?
+    var confirmPurchase: (() -> Void)?
+    var cancelPurchase: (() -> Void)?
+    var foreground: (() -> Void)?
     var dismissAppleNotice: (() -> Void)?
     var retryApple: (() -> Void)?
+    var retryEvidence: (() -> Void)?
     var retryCloud: (() -> Void)?
 
     init(
@@ -202,16 +244,24 @@ struct CloudCommerceActions {
         subscribe: (() -> Void)? = nil,
         manage: (() -> Void)? = nil,
         restore: (() -> Void)? = nil,
+        confirmPurchase: (() -> Void)? = nil,
+        cancelPurchase: (() -> Void)? = nil,
+        foreground: (() -> Void)? = nil,
         dismissAppleNotice: (() -> Void)? = nil,
         retryApple: (() -> Void)? = nil,
+        retryEvidence: (() -> Void)? = nil,
         retryCloud: (() -> Void)? = nil
     ) {
         self.connect = connect
         self.subscribe = subscribe
         self.manage = manage
         self.restore = restore
+        self.confirmPurchase = confirmPurchase
+        self.cancelPurchase = cancelPurchase
+        self.foreground = foreground
         self.dismissAppleNotice = dismissAppleNotice
         self.retryApple = retryApple
+        self.retryEvidence = retryEvidence
         self.retryCloud = retryCloud
     }
 

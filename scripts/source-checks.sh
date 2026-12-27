@@ -15,17 +15,6 @@ grep_files_report() {
   grep -En -- "$pattern" "$@"
 }
 
-grep_files_report_i() {
-  local pattern="$1"
-  shift
-
-  if [[ "$#" -eq 0 ]]; then
-    return 1
-  fi
-
-  grep -Ein -- "$pattern" "$@"
-}
-
 grep_repo_report() {
   local pattern="$1"
   local files=()
@@ -40,32 +29,1167 @@ grep_repo_report() {
   grep_files_report "$pattern" "${files[@]}"
 }
 
+repository_files=()
 source_files=()
 app_source_files=()
 non_network_app_source_files=()
+swift_source_files=()
 while IFS= read -r -d '' file; do
-  if [[ "$file" != .* && "$file" != */.* && -f "$file" && ! -L "$file" ]]; then
-    source_files+=("$file")
-    if [[ "$file" == LastDBCloud/* ]]; then
-      app_source_files+=("$file")
-      if [[ "$file" != "LastDBCloud/CloudAccountClient.swift" ]]; then
-        non_network_app_source_files+=("$file")
+  [[ -f "$file" && ! -L "$file" ]] || continue
+  repository_files+=("$file")
+  case "$file" in
+    *.swift|*.m|*.mm|*.h|*.plist|*.xcprivacy|*.pbxproj|*.xcscheme|*.xcconfig|\
+    *.entitlements|*.json|*.yaml|*.yml|*.toml|*.sh|*.env|*.config|*.storekit|\
+    *.xcstrings|*.xml|*.txt|*.strings|*.stringsdict)
+      if [[ "$file" != "scripts/source-checks.sh" ]]; then
+        source_files+=("$file")
       fi
+      ;;
+  esac
+  if [[ "$file" == *.swift ]]; then
+    swift_source_files+=("$file")
+  fi
+  if [[ "$file" == LastDBCloud/* ]]; then
+    app_source_files+=("$file")
+    if [[ "$file" != "LastDBCloud/CloudAccountClient.swift" ]]; then
+      non_network_app_source_files+=("$file")
     fi
   fi
-done < <(git ls-files --cached --others --exclude-standard -z -- LastDBCloud LastDBCloud.xcodeproj)
+done < <(git ls-files --cached --others --exclude-standard -z)
 
 plutil -lint LastDBCloud/PrivacyInfo.xcprivacy >/dev/null
 xmllint --noout LastDBCloud.xcodeproj/xcshareddata/xcschemes/LastDBCloud.xcscheme
 swiftc -parse LastDBCloud/*.swift
+for file in "${swift_source_files[@]}"; do
+  if ! swiftc -frontend -dump-parse "$file" >/dev/null 2>&1; then
+    echo "$file:1: Swift syntax tree could not be proved." >&2
+    exit 1
+  fi
+done
 
 if grep_files_report \
   '(AKIA[0-9A-Z]{16}|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|LASTDB_DEV_ENVIRONMENTS_JSON)' \
-  "${source_files[@]}" || \
-  grep_files_report_i 'product_?(id|identifier)' "${source_files[@]}" || \
-  swiftc -dump-parse LastDBCloud/*.swift 2>&1 | \
-    grep -En -- '\(import_decl [^)]* module="StoreKit([.][^"]*)?"'; then
-  echo "Public-boundary check found a forbidden credential, private environment value, product identifier, or StoreKit integration." >&2
+  "${source_files[@]}"; then
+  echo "Public-boundary check found a forbidden credential or private environment value." >&2
+  exit 1
+fi
+
+swift - "${swift_source_files[@]}" <<'SWIFT'
+import Foundation
+
+enum Kind {
+    case word(String)
+    case string(empty: Bool)
+    case symbol(Character)
+    case newline
+}
+
+struct Token {
+    let kind: Kind
+    let line: Int
+    let column: Int
+
+    var spelling: String {
+        switch kind {
+        case let .word(value): value
+        case let .string(empty): empty ? "\"\"" : "\"+\""
+        case let .symbol(value): String(value)
+        case .newline: "\\n"
+        }
+    }
+}
+
+struct Failure {
+    let path: String
+    let token: Token
+    let message: String
+}
+
+func lex(_ source: String, path: String) throws -> [Token] {
+    let characters = Array(source)
+    var index = 0
+    var line = 1
+    var column = 1
+
+    func matches(_ text: [Character], at start: Int) -> Bool {
+        guard start + text.count <= characters.count else { return false }
+        return Array(characters[start..<(start + text.count)]) == text
+    }
+    func advance() {
+        if characters[index] == "\n" {
+            line += 1
+            column = 1
+        } else {
+            column += 1
+        }
+        index += 1
+    }
+
+    func scan(interpolation: Bool) throws -> [Token] {
+        var tokens: [Token] = []
+        var parenthesisDepth = 0
+
+        while index < characters.count {
+            let character = characters[index]
+            if interpolation, character == ")", parenthesisDepth == 0 {
+                advance()
+                return tokens
+            }
+        if character == "\n" {
+            tokens.append(Token(kind: .newline, line: line, column: column))
+            advance()
+            continue
+        }
+        if character.isWhitespace {
+            advance()
+            continue
+        }
+        if matches(["/", "/"], at: index) {
+            advance(); advance()
+            while index < characters.count, characters[index] != "\n" { advance() }
+            continue
+        }
+        if matches(["/", "*"], at: index) {
+            advance(); advance()
+            var depth = 1
+            while index < characters.count, depth > 0 {
+                if matches(["/", "*"], at: index) {
+                    advance(); advance(); depth += 1
+                } else if matches(["*", "/"], at: index) {
+                    advance(); advance(); depth -= 1
+                } else {
+                    advance()
+                }
+            }
+            guard depth == 0 else {
+                throw NSError(domain: path, code: 1, userInfo: [
+                    NSLocalizedDescriptionKey: "unterminated block comment"
+                ])
+            }
+            continue
+        }
+
+        var hashCount = 0
+        while index + hashCount < characters.count,
+              characters[index + hashCount] == "#" {
+            hashCount += 1
+        }
+        let quote = index + hashCount
+        if quote < characters.count, characters[quote] == "\"" {
+            let tokenLine = line
+            let tokenColumn = column
+            for _ in 0..<hashCount { advance() }
+            let multiline = matches(["\"", "\"", "\""], at: index)
+            let quoteWidth = multiline ? 3 : 1
+            for _ in 0..<quoteWidth { advance() }
+            var empty = true
+            var closed = false
+            while index < characters.count {
+                let closes = multiline
+                    ? matches(["\"", "\"", "\""], at: index)
+                    : characters[index] == "\""
+                if closes {
+                    let hashesStart = index + quoteWidth
+                    let hashesClose = (0..<hashCount).allSatisfy {
+                        hashesStart + $0 < characters.count
+                            && characters[hashesStart + $0] == "#"
+                    }
+                    if hashesClose {
+                        for _ in 0..<(quoteWidth + hashCount) { advance() }
+                        closed = true
+                        break
+                    }
+                }
+                empty = false
+                let interpolationStart = characters[index] == "\\"
+                    && (0..<hashCount).allSatisfy {
+                        index + 1 + $0 < characters.count
+                            && characters[index + 1 + $0] == "#"
+                    }
+                    && index + 1 + hashCount < characters.count
+                    && characters[index + 1 + hashCount] == "("
+                if interpolationStart {
+                    advance()
+                    for _ in 0..<hashCount { advance() }
+                    advance()
+                    tokens.append(contentsOf: try scan(interpolation: true))
+                } else if hashCount == 0, characters[index] == "\\",
+                          index + 1 < characters.count {
+                    advance(); advance()
+                } else {
+                    advance()
+                }
+            }
+            guard closed else {
+                throw NSError(domain: path, code: 2, userInfo: [
+                    NSLocalizedDescriptionKey: "unterminated string literal"
+                ])
+            }
+            tokens.append(Token(
+                kind: .string(empty: empty),
+                line: tokenLine,
+                column: tokenColumn
+            ))
+            continue
+        }
+
+        if character == "_" || character.isLetter {
+            let start = index
+            let tokenLine = line
+            let tokenColumn = column
+            advance()
+            while index < characters.count,
+                  characters[index] == "_" || characters[index].isLetter
+                    || characters[index].isNumber {
+                advance()
+            }
+            tokens.append(Token(
+                kind: .word(String(characters[start..<index])),
+                line: tokenLine,
+                column: tokenColumn
+            ))
+            continue
+        }
+
+        if interpolation, character == "(" { parenthesisDepth += 1 }
+        if interpolation, character == ")" { parenthesisDepth -= 1 }
+        tokens.append(Token(kind: .symbol(character), line: line, column: column))
+        advance()
+        }
+        if interpolation {
+            throw NSError(domain: path, code: 4, userInfo: [
+                NSLocalizedDescriptionKey: "unterminated string interpolation"
+            ])
+        }
+        return tokens
+    }
+    return try scan(interpolation: false).sorted {
+        ($0.line, $0.column) < ($1.line, $1.column)
+    }
+}
+
+func word(_ token: Token) -> String? {
+    if case let .word(value) = token.kind { return value }
+    return nil
+}
+
+func compact(_ tokens: ArraySlice<Token>) -> String {
+    tokens.map(\.spelling).joined()
+}
+
+func matchingParen(in tokens: [Token], open: Int) -> Int? {
+    guard tokens.indices.contains(open), tokens[open].spelling == "(" else { return nil }
+    var depth = 0
+    for index in open..<tokens.count {
+        if tokens[index].spelling == "(" { depth += 1 }
+        if tokens[index].spelling == ")" {
+            depth -= 1
+            if depth == 0 { return index }
+        }
+    }
+    return nil
+}
+
+struct SourceRange {
+    let startLine: Int
+    let startColumn: Int
+    let endLine: Int
+    let endColumn: Int
+
+    func contains(_ token: Token) -> Bool {
+        let afterStart = token.line > startLine
+            || (token.line == startLine && token.column >= startColumn)
+        let beforeEnd = token.line < endLine
+            || (token.line == endLine && token.column <= endColumn)
+        return afterStart && beforeEnd
+    }
+}
+
+struct ParsedDeclaration {
+    let kind: String
+    let name: String
+    let range: SourceRange
+    let parent: Int?
+}
+
+func firstCapture(_ pattern: String, in text: String) -> [String]? {
+    let expression = try! NSRegularExpression(pattern: pattern)
+    let full = NSRange(text.startIndex..<text.endIndex, in: text)
+    guard let match = expression.firstMatch(in: text, range: full) else { return nil }
+    return (1..<match.numberOfRanges).map { index in
+        let range = match.range(at: index)
+        guard range.location != NSNotFound, let swiftRange = Range(range, in: text) else {
+            return ""
+        }
+        return String(text[swiftRange])
+    }
+}
+
+func parsedDeclarations(path: String) throws -> [ParsedDeclaration] {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+    process.arguments = ["swiftc", "-frontend", "-dump-parse", path]
+    let output = Pipe()
+    process.standardOutput = output
+    process.standardError = output
+    try process.run()
+    let data = output.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    guard process.terminationStatus == 0,
+          let dump = String(data: data, encoding: .utf8) else {
+        throw NSError(domain: path, code: 3, userInfo: [
+            NSLocalizedDescriptionKey: "Swift syntax tree could not be read"
+        ])
+    }
+
+    var declarations: [ParsedDeclaration] = []
+    var stack: [(indent: Int, declaration: Int)] = []
+    for line in dump.split(separator: "\n", omittingEmptySubsequences: false) {
+        let text = String(line)
+        let indent = text.prefix { $0 == " " }.count
+        guard let header = firstCapture(
+            #"\((struct_decl|class_decl|enum_decl|protocol_decl|extension_decl|func_decl|constructor_decl|typealias(?:_decl)?|var_decl)\b"#,
+            in: text
+        ), let bounds = firstCapture(
+            #"range=\[[^\]]*:(\d+):(\d+) - line:(\d+):(\d+)\]"#,
+            in: text
+        ) else { continue }
+        while let last = stack.last, last.indent >= indent { stack.removeLast() }
+        let quoted = firstCapture(#"\] \"([^\"]+)\""#, in: text)?.first ?? ""
+        let declaration = ParsedDeclaration(
+            kind: header[0],
+            name: quoted,
+            range: SourceRange(
+                startLine: Int(bounds[0])!,
+                startColumn: Int(bounds[1])!,
+                endLine: Int(bounds[2])!,
+                endColumn: Int(bounds[3])!
+            ),
+            parent: stack.last?.declaration
+        )
+        declarations.append(declaration)
+        stack.append((indent, declarations.count - 1))
+    }
+    return declarations
+}
+
+func tokens(in range: SourceRange, from tokens: [Token]) -> ArraySlice<Token> {
+    let indices = tokens.indices.filter { range.contains(tokens[$0]) }
+    guard let first = indices.first, let last = indices.last else { return tokens[0..<0] }
+    return tokens[first...last]
+}
+
+func owningType(
+    of declaration: Int,
+    declarations: [ParsedDeclaration]
+) -> ParsedDeclaration? {
+    var current = declarations[declaration].parent
+    while let index = current {
+        let candidate = declarations[index]
+        if ["struct_decl", "class_decl", "enum_decl", "protocol_decl"].contains(candidate.kind) {
+            return candidate
+        }
+        current = candidate.parent
+    }
+    return nil
+}
+
+let adapterPath = "LastDBCloud/StoreKitCommerceClient.swift"
+let rootPath = "LastDBCloud/LastDBCloudApp.swift"
+let frameworkSymbols: Set<String> = ["StoreKit", "Product", "Transaction", "AppStore"]
+let guardedTypes: Set<String> = [
+    "StoreKit", "Product", "Transaction", "AppStore",
+    "StoreKitProductConfiguration", "StoreKitCommerceClient",
+    "StoreKitReconciliation", "UnconfiguredStoreKitReconciliation"
+]
+let escapedGuardedIdentifiers = guardedTypes.union([
+    "configured", "unconfigured"
+])
+var failures: [Failure] = []
+var storeKitImports = 0
+var adapterImports: [String] = []
+var mainDeclarations: [(path: String, token: Token, name: String?)] = []
+var productLoads: [(path: String, token: Token)] = []
+var sources: [String: (tokens: [Token], declarations: [ParsedDeclaration])] = [:]
+
+for path in CommandLine.arguments.dropFirst() {
+    let source = try String(contentsOfFile: path, encoding: .utf8)
+    let allTokens = try lex(source, path: path)
+    let compactTokens = allTokens.filter {
+        if case .newline = $0.kind { return false }
+        return true
+    }
+    let declarations = try parsedDeclarations(path: path)
+    sources[path] = (compactTokens, declarations)
+
+    for index in compactTokens.indices where index + 2 < compactTokens.count {
+        guard compactTokens[index].spelling == "@",
+              word(compactTokens[index + 1]) == "main" else { continue }
+        let name = index + 3 < compactTokens.count
+            && ["struct", "class"].contains(word(compactTokens[index + 2]) ?? "")
+            ? word(compactTokens[index + 3])
+            : nil
+        mainDeclarations.append((path, compactTokens[index], name))
+    }
+
+    for index in compactTokens.indices where index > 0 && index + 1 < compactTokens.count {
+        guard let name = word(compactTokens[index]),
+              escapedGuardedIdentifiers.contains(name),
+              compactTokens[index - 1].spelling == "`",
+              compactTokens[index + 1].spelling == "`" else { continue }
+        failures.append(Failure(
+            path: path,
+            token: compactTokens[index],
+            message: "escaped guarded StoreKit boundary identifiers are forbidden"
+        ))
+    }
+
+    let lexicalTypealiases = compactTokens.filter { word($0) == "typealias" }
+    let parsedTypealiases = declarations.filter {
+        $0.kind == "typealias" || $0.kind == "typealias_decl"
+    }
+    if lexicalTypealiases.count != parsedTypealiases.count {
+        failures.append(Failure(
+            path: path,
+            token: lexicalTypealiases.first
+                ?? Token(kind: .word("typealias"), line: 1, column: 1),
+            message: "parsed declaration identity could not account for every typealias"
+        ))
+    }
+
+    let frameworkDeclarationKeywords: Set<String> = [
+        "struct", "class", "enum", "actor", "protocol", "extension", "typealias"
+    ]
+    for index in compactTokens.indices where index + 1 < compactTokens.count {
+        guard frameworkDeclarationKeywords.contains(word(compactTokens[index]) ?? ""),
+              frameworkSymbols.contains(word(compactTokens[index + 1]) ?? "") else { continue }
+        failures.append(Failure(
+            path: path,
+            token: compactTokens[index + 1],
+            message: "StoreKit framework symbols may not be shadowed by declarations"
+        ))
+    }
+
+    var lineStart = 0
+    while lineStart < allTokens.count {
+        var lineEnd = lineStart
+        while lineEnd < allTokens.count {
+            if case .newline = allTokens[lineEnd].kind { break }
+            lineEnd += 1
+        }
+        let lineTokens = Array(allTokens[lineStart..<lineEnd])
+        if lineTokens.contains(where: { word($0) == "import" }) {
+            if path == adapterPath,
+               lineTokens.count == 2,
+               word(lineTokens[0]) == "import",
+               let module = word(lineTokens[1]) {
+                adapterImports.append(module)
+            } else if path == adapterPath {
+                failures.append(Failure(
+                    path: path,
+                    token: lineTokens.first!,
+                    message: "the StoreKit adapter permits only exact unaliased imports"
+                ))
+            }
+        }
+        if lineTokens.contains(where: { word($0) == "import" })
+            && lineTokens.contains(where: { word($0) == "StoreKit" }) {
+            storeKitImports += 1
+            if path != adapterPath || lineTokens.map(\.spelling) != ["import", "StoreKit"] {
+                failures.append(Failure(
+                    path: path,
+                    token: lineTokens.first(where: { word($0) == "StoreKit" })!,
+                    message: "only the adapter may use the exact unaliased StoreKit import"
+                ))
+            }
+        }
+        lineStart = lineEnd + 1
+    }
+
+    for (declarationIndex, declaration) in declarations.enumerated()
+    where declaration.kind == "typealias" || declaration.kind == "typealias_decl" {
+        let declarationTokens = tokens(in: declaration.range, from: compactTokens)
+        if declarationTokens.contains(where: { guardedTypes.contains(word($0) ?? "") }) {
+            failures.append(Failure(
+                path: path,
+                token: declarationTokens.first ?? Token(kind: .word("typealias"), line: 1, column: 1),
+                message: "aliases of guarded StoreKit boundary types are not permitted"
+            ))
+        }
+        _ = declarationIndex
+    }
+    for declaration in declarations where frameworkSymbols.contains(declaration.name) {
+        failures.append(Failure(
+            path: path,
+            token: tokens(in: declaration.range, from: compactTokens).first
+                ?? compactTokens.first!,
+            message: "StoreKit framework symbols may not be shadowed by declarations"
+        ))
+    }
+}
+
+guard let adapter = sources[adapterPath] else {
+    fatalError("missing StoreKit adapter source")
+}
+let adapterTokens = adapter.tokens
+let adapterDeclarations = adapter.declarations
+let clientTypes = adapterDeclarations.indices.filter {
+    adapterDeclarations[$0].kind == "class_decl"
+        && adapterDeclarations[$0].name == "StoreKitCommerceClient"
+}
+let configurationTypes = adapterDeclarations.indices.filter {
+    adapterDeclarations[$0].kind == "struct_decl"
+        && adapterDeclarations[$0].name == "StoreKitProductConfiguration"
+}
+if clientTypes.count != 1 || configurationTypes.count != 1 {
+    failures.append(Failure(
+        path: adapterPath,
+        token: adapterTokens.first!,
+        message: "guarded StoreKit boundary declarations must be unique"
+    ))
+}
+
+let clientType = clientTypes.first
+func clientFunction(named name: String) -> [Int] {
+    adapterDeclarations.indices.filter { index in
+        adapterDeclarations[index].kind == "func_decl"
+            && adapterDeclarations[index].name == name
+            && owningType(of: index, declarations: adapterDeclarations)?.name
+                == "StoreKitCommerceClient"
+    }
+}
+
+let unconfiguredFunctions = clientFunction(named: "unconfigured()")
+let configuredFunctions = clientFunction(named: "configured(configuration:reconciliation:)")
+let loadFunctions = clientFunction(named: "loadOffering()")
+if unconfiguredFunctions.count != 1 || configuredFunctions.count != 1
+    || loadFunctions.count != 1 || clientType == nil {
+    failures.append(Failure(
+        path: adapterPath,
+        token: adapterTokens.first!,
+        message: "StoreKit factories and product loader must have unique declaration identities"
+    ))
+}
+let configurationDeclarations = adapterDeclarations.indices.filter {
+    adapterDeclarations[$0].kind == "var_decl"
+        && adapterDeclarations[$0].name == "configuration"
+}
+if configurationDeclarations.count != 1
+    || owningType(of: configurationDeclarations[0], declarations: adapterDeclarations)?.name
+        != "StoreKitCommerceClient" {
+    failures.append(Failure(
+        path: adapterPath,
+        token: adapterTokens.first!,
+        message: "the client must have exactly one parsed configuration property"
+    ))
+}
+let unconfiguredRange = unconfiguredFunctions.first.map { adapterDeclarations[$0].range }
+let configuredRange = configuredFunctions.first.map { adapterDeclarations[$0].range }
+let loadRange = loadFunctions.first.map { adapterDeclarations[$0].range }
+let unconfiguredBody = unconfiguredRange.map { compact(tokens(in: $0, from: adapterTokens)) } ?? ""
+let configuredBody = configuredRange.map { compact(tokens(in: $0, from: adapterTokens)) } ?? ""
+let loadBody = loadRange.map { compact(tokens(in: $0, from: adapterTokens)) } ?? ""
+let canonicalUnconfigured = "staticfuncunconfigured()->StoreKitCommerceClient{returnStoreKitCommerceClient(configuration:StoreKitProductConfiguration(identifiers:[],primaryIdentifier:\"\"),reconciliation:UnconfiguredStoreKitReconciliation())}"
+let canonicalConfigured = "staticfuncconfigured(configuration:StoreKitProductConfiguration,reconciliation:anyStoreKitReconciliation)->StoreKitCommerceClient{returnStoreKitCommerceClient(configuration:configuration,reconciliation:reconciliation)}"
+if unconfiguredBody != canonicalUnconfigured {
+    failures.append(Failure(
+        path: adapterPath,
+        token: unconfiguredRange.flatMap { tokens(in: $0, from: adapterTokens).first }
+            ?? adapterTokens.first!,
+        message: "unconfigured must directly return the canonical empty client expression"
+    ))
+}
+if configuredBody != canonicalConfigured {
+    failures.append(Failure(
+        path: adapterPath,
+        token: configuredRange.flatMap { tokens(in: $0, from: adapterTokens).first }
+            ?? adapterTokens.first!,
+        message: "configured must directly return a client forwarding its typed parameters"
+    ))
+}
+let canonicalLoad = "funcloadOffering()async{guard!offeringLoadInFlightelse{return}offeringLoadInFlight=trueofferingRequestGeneration&+=1letrequestGeneration=offeringRequestGenerationdefer{ifrequestGeneration==offeringRequestGeneration{offeringLoadInFlight=false}}selectedProduct=nilemit(.offeringLoading)guardconfiguration.isUsableelse{emit(.offeringUnconfigured)return}do{letloadedProducts=tryawaitProduct.products(for:configuration.identifiers)guardrequestGeneration==offeringRequestGenerationelse{return}guardletproduct=loadedProducts.first(where:{$0.id==configuration.primaryIdentifier})else{emit(.productNotReturned)return}selectedProduct=productemit(.offeringReady(Self.offering(for:product)))reportOfferingApproval()}catch{guardrequestGeneration==offeringRequestGenerationelse{return}ifletfailure=Self.appleLoadFailure(error){emit(.offeringLoadFailed(failure))}else{emit(.offeringLoadUnknown)}}}"
+if loadBody != canonicalLoad {
+    failures.append(Failure(
+        path: adapterPath,
+        token: loadRange.flatMap { tokens(in: $0, from: adapterTokens).first }
+            ?? adapterTokens.first!,
+        message: "the product loader must preserve the canonical member-bound data flow"
+    ))
+}
+
+let expectedAdapterTypeDeclarations: Set<String> = [
+    "struct:StoreKitProductConfiguration", "struct:StoreKitPurchaseContext",
+    "struct:StoreKitReconciliationTarget", "struct:StoreKitAuthenticatedTarget",
+    "struct:StoreKitSignedEvidence", "enum:StoreKitReconciliationOutcome",
+    "enum:StoreKitReconciliationTransientFailure", "struct:StoreKitReconciliationReceipt",
+    "protocol:StoreKitReconciliation", "actor:UnconfiguredStoreKitReconciliation",
+    "struct:StoreKitActionAuthorization", "enum:StoreKitRestoreResult",
+    "enum:StoreKitEvidenceRetryResult", "enum:StoreKitCommerceEvent",
+    "struct:StoreKitCommerceUpdate", "enum:StoreKitCommerceError",
+    "enum:StoreKitReconciliationError", "class:StoreKitCommerceClient",
+    "typealias:EventHandler", "typealias:ActionRevalidator", "typealias:ActionValidator",
+    "struct:AuthenticatedSession", "struct:ProcessingEntry",
+    "struct:RetainedProcessingResult", "struct:AcceptedDisposition",
+    "struct:FinishKey", "enum:ContextFailure", "enum:ContextRefreshResult",
+    "enum:ProcessingMode", "enum:VerificationQuality", "enum:ProcessingResult",
+    "struct:ScanResult"
+]
+var adapterTypeDeclarations: Set<String> = []
+for index in adapterTokens.indices where index + 1 < adapterTokens.count {
+    guard let kind = word(adapterTokens[index]),
+          ["struct", "class", "actor", "enum", "protocol", "typealias"].contains(kind),
+          let name = word(adapterTokens[index + 1]) else { continue }
+    adapterTypeDeclarations.insert("\(kind):\(name)")
+}
+if adapterTypeDeclarations != expectedAdapterTypeDeclarations {
+    failures.append(Failure(
+        path: adapterPath,
+        token: adapterTokens.first!,
+        message: "the adapter type declaration allowlist changed"
+    ))
+}
+
+let declaredAdapterTypeNames = Set(adapterTypeDeclarations.compactMap {
+    $0.split(separator: ":", maxSplits: 1).last.map(String.init)
+})
+let allowedExternalTypeNames: Set<String> = [
+    "AppStore", "AppleOffering", "Array", "Bool", "CharacterSet", "CloudCheckFailure",
+    "CloudCheckReason", "Date", "Element", "Equatable", "Error",
+    "Foundation", "Hashable", "Int", "MainActor", "NSError",
+    "NSURLErrorDomain", "NSUnderlyingErrorKey", "Never", "ProcessInfo",
+    "Product", "S", "Self", "Sendable", "Sequence", "Set", "StoreKit",
+    "String", "Subscription", "SubscriptionPeriod", "Task", "Transaction",
+    "UIApplication", "UIKit", "UIWindowScene", "UInt64", "URLError", "UUID",
+    "VerificationResult", "Void", "AppleProductLoadFailure"
+]
+let allowedExternalMemberChains: Set<String> = [
+    "AppStore.showManageSubscriptions", "AppStore.sync",
+    "CharacterSet.controlCharacters.contains",
+    "ProcessInfo.processInfo.isiOSAppOnMac", "Product.SubscriptionPeriod",
+    "Product.products", "S.Element", "Task.isCancelled", "Task.sleep",
+    "Transaction.currentEntitlements", "Transaction.unfinished", "Transaction.updates",
+    "UIApplication.shared.connectedScenes.compactMap", "UInt64.random",
+    "URLError.dataNotAllowed.rawValue", "URLError.networkConnectionLost.rawValue",
+    "URLError.notConnectedToInternet.rawValue"
+]
+for index in adapterTokens.indices {
+    guard let name = word(adapterTokens[index]),
+          name.first?.isUppercase == true else { continue }
+    if !declaredAdapterTypeNames.contains(name) && !allowedExternalTypeNames.contains(name) {
+        failures.append(Failure(
+            path: adapterPath,
+            token: adapterTokens[index],
+            message: "unapproved executable type or API in the StoreKit adapter"
+        ))
+    }
+    var memberIndex = index
+    var chain = name
+    while memberIndex + 2 < adapterTokens.count,
+          adapterTokens[memberIndex + 1].spelling == ".",
+          let member = word(adapterTokens[memberIndex + 2]) {
+        chain += ".\(member)"
+        memberIndex += 2
+    }
+    if memberIndex > index,
+       !declaredAdapterTypeNames.contains(name), name != "Self",
+       !allowedExternalMemberChains.contains(chain) {
+        failures.append(Failure(
+            path: adapterPath,
+            token: adapterTokens[index],
+            message: "unapproved executable member chain in the StoreKit adapter"
+        ))
+    }
+}
+
+let adapterCompact = compact(adapterTokens[...])
+let requiredFragments = [
+    "structStoreKitProductConfiguration:Sendable{letidentifiers:Set<String>letprimaryIdentifier:StringvarisUsable:Bool{!identifiers.isEmpty&&identifiers.contains(primaryIdentifier)}}",
+    "privateletconfiguration:StoreKitProductConfiguration",
+    "privateinit(configuration:StoreKitProductConfiguration,reconciliation:anyStoreKitReconciliation){self.configuration=configurationself.reconciliation=reconciliation}",
+]
+for fragment in requiredFragments where !adapterCompact.contains(fragment) {
+    failures.append(Failure(
+        path: adapterPath,
+        token: adapterTokens.first!,
+        message: "immutable configured construction boundary is not structurally provable"
+    ))
+}
+for mutation in [
+    "configuration.identifiers=", "configuration.primaryIdentifier=",
+    "configuration.identifiers.insert(", "configuration.identifiers.remove(",
+    "configuration.identifiers.update("
+] where adapterCompact.contains(mutation) {
+    failures.append(Failure(
+        path: adapterPath,
+        token: adapterTokens.first!,
+        message: "StoreKit product configuration assignment or mutation is forbidden"
+    ))
+}
+
+for (path, source) in sources {
+    let sourceTokens = source.tokens
+    for index in sourceTokens.indices {
+        guard let name = word(sourceTokens[index]) else { continue }
+        let next = index + 1 < sourceTokens.count ? sourceTokens[index + 1].spelling : ""
+        let previous = index > 0 ? sourceTokens[index - 1].spelling : ""
+
+        if name == "StoreKitProductConfiguration", next == "(" {
+            if path != adapterPath || unconfiguredRange?.contains(sourceTokens[index]) != true {
+                failures.append(Failure(
+                    path: path,
+                    token: sourceTokens[index],
+                    message: "configuration construction is limited to the canonical empty return expression"
+                ))
+            }
+        }
+        if name == "StoreKitCommerceClient", next == "(" {
+            let inFactory = unconfiguredRange?.contains(sourceTokens[index]) == true
+                || configuredRange?.contains(sourceTokens[index]) == true
+            if path != adapterPath || !inFactory {
+                failures.append(Failure(
+                    path: path,
+                    token: sourceTokens[index],
+                    message: "client construction is limited to the two canonical return expressions"
+                ))
+            }
+        }
+        if name == "configured", next == "(", previous != "func" {
+            failures.append(Failure(
+                path: path,
+                token: sourceTokens[index],
+                message: "configured factory invocation is forbidden in production source"
+            ))
+        }
+        if name == "configured", previous == "." {
+            let base = index >= 2 ? word(sourceTokens[index - 2]) : nil
+            if base == nil || base == "StoreKitCommerceClient" {
+                failures.append(Failure(
+                    path: path,
+                    token: sourceTokens[index],
+                    message: "configured factory member references and inferred aliases are forbidden"
+                ))
+            }
+        }
+        if guardedTypes.contains(name), next == ".",
+           index + 2 < sourceTokens.count,
+           word(sourceTokens[index + 2]) == "self" {
+            failures.append(Failure(
+                path: path,
+                token: sourceTokens[index],
+                message: "guarded metatype references and aliases are forbidden"
+            ))
+        }
+        if name == "init", next == "(", previous == "." {
+            let explicitlyGuarded = index >= 2
+                && ["StoreKitProductConfiguration", "StoreKitCommerceClient"]
+                    .contains(word(sourceTokens[index - 2]) ?? "")
+            let contextuallyGuarded = source.declarations.contains { declaration in
+                guard declaration.range.contains(sourceTokens[index]) else { return false }
+                let declarationTokens = tokens(in: declaration.range, from: sourceTokens)
+                return declarationTokens.contains {
+                    ["StoreKitProductConfiguration", "StoreKitCommerceClient"]
+                        .contains(word($0) ?? "")
+                }
+            }
+            if explicitlyGuarded || contextuallyGuarded {
+                failures.append(Failure(
+                    path: path,
+                    token: sourceTokens[index],
+                    message: "shorthand guarded-boundary construction is forbidden"
+                ))
+            }
+        }
+        if ["productIDs", "productIdentifier", "productIdentifiers"].contains(name) {
+            failures.append(Failure(
+                path: path,
+                token: sourceTokens[index],
+                message: "unapproved StoreKit product identifier spelling"
+            ))
+        }
+        if name == "products" {
+            let isAPI = index >= 2
+                && word(sourceTokens[index - 2]) == "Product"
+                && sourceTokens[index - 1].spelling == "."
+            let close = index + 1 < sourceTokens.count
+                ? matchingParen(in: sourceTokens, open: index + 1)
+                : nil
+            let canonical = close.map {
+                compact(sourceTokens[(index - 2)...$0])
+                    == "Product.products(for:configuration.identifiers)"
+            } ?? false
+            if path != adapterPath || !isAPI || !canonical
+                || loadRange?.contains(sourceTokens[index]) != true {
+                failures.append(Failure(
+                    path: path,
+                    token: sourceTokens[index],
+                    message: "StoreKit product loading must use the immutable configuration in its parsed loader scope"
+                ))
+            } else {
+                productLoads.append((path, sourceTokens[index]))
+            }
+        }
+        if name == "productID" {
+            let start = index >= 10 ? index - 10 : 0
+            let end = min(sourceTokens.count, index + 2)
+            let context = compact(sourceTokens[start..<end])
+            let membership = context.hasSuffix(
+                "configuration.identifiers.contains(transaction.productID)"
+            ) || context.hasSuffix(
+                "approvedIdentifiers.contains(transaction.productID)"
+            )
+            let processScope = source.declarations.indices.contains { declarationIndex in
+                let declaration = source.declarations[declarationIndex]
+                return declaration.kind == "func_decl"
+                    && [
+                        "process(_:reason:identityEpoch:)",
+                        "continueAccepted(_:disposition:reason:)"
+                    ].contains(declaration.name)
+                    && declaration.range.contains(sourceTokens[index])
+                    && owningType(of: declarationIndex, declarations: source.declarations)?.name
+                        == "StoreKitCommerceClient"
+            }
+            if path != adapterPath || !membership || !processScope {
+                failures.append(Failure(
+                    path: path,
+                    token: sourceTokens[index],
+                    message: "transaction productID may appear only in parsed configured membership checks"
+                ))
+            }
+        }
+    }
+}
+
+if storeKitImports != 1 {
+    failures.append(Failure(
+        path: adapterPath,
+        token: Token(kind: .word("StoreKit"), line: 1, column: 1),
+        message: "exactly one canonical StoreKit import is required"
+    ))
+}
+if adapterImports != ["Foundation", "StoreKit", "UIKit"] {
+    failures.append(Failure(
+        path: adapterPath,
+        token: adapterTokens.first!,
+        message: "the StoreKit adapter import allowlist changed"
+    ))
+}
+if mainDeclarations.count != 1
+    || mainDeclarations[0].path != rootPath
+    || mainDeclarations[0].name != "LastDBCloudApp" {
+    let marker = mainDeclarations.first
+    failures.append(Failure(
+        path: marker?.path ?? rootPath,
+        token: marker?.token ?? Token(kind: .word("main"), line: 1, column: 1),
+        message: "production source must have one canonical @main app declaration"
+    ))
+}
+for name in ["LastDBCloudApp", "LastDBCloudRootView", "LiveAccountRootView", "AccountTabs"] {
+    let matches = sources.flatMap { path, source in
+        source.declarations.filter {
+            $0.kind == "struct_decl" && $0.name == name
+        }.map { _ in path }
+    }
+    if matches != [rootPath] {
+        failures.append(Failure(
+            path: matches.first ?? rootPath,
+            token: sources[matches.first ?? rootPath]?.tokens.first
+                ?? Token(kind: .word(name), line: 1, column: 1),
+            message: "canonical production root declarations must be unique and live"
+        ))
+    }
+}
+if productLoads.count != 1 {
+    failures.append(Failure(
+        path: adapterPath,
+        token: Token(kind: .word("Product"), line: 1, column: 1),
+        message: "the parsed StoreKit product loader must be unique"
+    ))
+}
+
+if let root = sources[rootPath] {
+    let requiredRootDeclarations: [(String, String)] = [
+        ("LastDBCloudApp", "structLastDBCloudApp:App{varbody:someScene{WindowGroup{LastDBCloudRootView()}}}"),
+        ("LastDBCloudRootView", "structLastDBCloudRootView:View{varbody:someView{ifSelf.proofStageReportingRequested{ProofStageReportingView(.accountShellNotConfigured){AccountTabs(state:.notConfigured,actions:.unavailable)}}else{LiveAccountRootView()}}privatestaticvarproofStageReportingRequested:Bool{#ifDEBUGProcessInfo.processInfo.arguments.contains(\"+\")#elsefalse#endif}}"),
+        ("LiveAccountRootView", "structLiveAccountRootView:View{@StateObjectprivatevaraccount=CloudAccountModel(commerce:.unconfigured())varbody:someView{AccountTabs(state:account.state,actions:account.actions)}}"),
+        ("AccountTabs", "structAccountTabs:View{letstate:CloudCommerceStateletactions:CloudCommerceActionsvarbody:someView{TabView{CloudAccountView(state:state,actions:actions).tabItem{Label(\"+\",systemImage:\"+\")}CompatibleAppsView().tabItem{Label(\"+\",systemImage:\"+\")}}}}")
+    ]
+    for (name, canonical) in requiredRootDeclarations {
+        let matches = root.declarations.indices.filter {
+            root.declarations[$0].kind == "struct_decl"
+                && root.declarations[$0].name == name
+        }
+        let body = matches.first.map {
+            compact(tokens(in: root.declarations[$0].range, from: root.tokens))
+        } ?? ""
+        if matches.count != 1 || body != canonical {
+            failures.append(Failure(
+                path: rootPath,
+                token: root.tokens.first!,
+                message: "the @main-to-account-tabs rendered-root chain must remain canonical"
+            ))
+        }
+    }
+    let mainMarkers = root.tokens.indices.filter { index in
+        index + 2 < root.tokens.count
+            && root.tokens[index].spelling == "@"
+            && word(root.tokens[index + 1]) == "main"
+            && word(root.tokens[index + 2]) == "struct"
+    }
+    if mainMarkers.count != 1
+        || word(root.tokens[mainMarkers[0] + 3]) != "LastDBCloudApp" {
+        failures.append(Failure(
+            path: rootPath,
+            token: root.tokens.first!,
+            message: "the unique @main declaration must be the canonical app root"
+        ))
+    }
+    let liveRoots = root.declarations.indices.filter {
+        root.declarations[$0].kind == "struct_decl"
+            && root.declarations[$0].name == "LiveAccountRootView"
+    }
+    let liveRoot = liveRoots.first
+    let liveMembers = root.declarations.indices.filter {
+        root.declarations[$0].parent == liveRoot
+    }
+    let accountDeclarations = liveMembers.filter {
+        root.declarations[$0].kind == "var_decl"
+            && root.declarations[$0].name == "account"
+    }
+    let bodyDeclarations = liveMembers.filter {
+        root.declarations[$0].kind == "var_decl"
+            && root.declarations[$0].name == "body"
+    }
+    let rootBody = liveRoot.map {
+        compact(tokens(in: root.declarations[$0].range, from: root.tokens))
+    } ?? ""
+    let canonicalRoot = "structLiveAccountRootView:View{@StateObjectprivatevaraccount=CloudAccountModel(commerce:.unconfigured())varbody:someView{AccountTabs(state:account.state,actions:account.actions)}}"
+    if liveRoots.count != 1 || accountDeclarations.count != 1
+        || bodyDeclarations.count != 1 || rootBody != canonicalRoot {
+        failures.append(Failure(
+            path: rootPath,
+            token: root.tokens.first!,
+            message: "the parsed production root must render its unique canonical unconfigured account model"
+        ))
+    }
+}
+
+if !failures.isEmpty {
+    for failure in failures {
+        FileHandle.standardError.write(Data(
+            "\(failure.path):\(failure.token.line):\(failure.token.column): \(failure.message)\n".utf8
+        ))
+    }
+    exit(1)
+}
+SWIFT
+
+approved_repository_files="$(cat <<'FILES'
+.ci-layer.toml
+.github/dependabot.yml
+.github/workflows/ci.yml
+.github/workflows/generated-evidence.yml
+.gitignore
+AGENTS.md
+CONTRIBUTING.md
+LICENSE
+LastDBCloud.xcodeproj/project.pbxproj
+LastDBCloud.xcodeproj/xcshareddata/xcschemes/LastDBCloud.xcscheme
+LastDBCloud/CloudAccountClient.swift
+LastDBCloud/CloudAccountView.swift
+LastDBCloud/CloudCommerceState.swift
+LastDBCloud/CompatibleAppCatalog.swift
+LastDBCloud/CompatibleAppHandoff.swift
+LastDBCloud/CompatibleAppsView.swift
+LastDBCloud/LastDBCloudApp.swift
+LastDBCloud/PrivacyInfo.xcprivacy
+LastDBCloud/ProofStageReporter.swift
+LastDBCloud/StoreKitCommerceClient.swift
+README.md
+SECURITY.md
+scripts/simulator-proof.sh
+scripts/source-checks.sh
+FILES
+)"
+unapproved_storekit_resources=()
+for file in "${repository_files[@]}"; do
+  if ! grep -Fxq -- "$file" <<<"$approved_repository_files"; then
+    unapproved_storekit_resources+=("$file")
+  fi
+  lowercase_file="$(LC_ALL=C tr '[:upper:]' '[:lower:]' <<<"$file")"
+  case "$lowercase_file" in
+    *.storekit|*.xcstrings|*.xml|*.txt|*.strings|*.stringsdict)
+      unapproved_storekit_resources+=("$file")
+      ;;
+  esac
+  case "$file" in
+    LastDBCloud/*.swift|LastDBCloud/PrivacyInfo.xcprivacy) ;;
+    LastDBCloud/*)
+      unapproved_storekit_resources+=("$file")
+      ;;
+  esac
+  case "$file" in
+    *.swift|*.md|*.sh) ;;
+    *)
+      case "$lowercase_file" in
+        *storekit*|*subscription*|*product*)
+          unapproved_storekit_resources+=("$file")
+          ;;
+      esac
+      ;;
+  esac
+  case "$lowercase_file" in
+    *.plist|*.xcprivacy|*.pbxproj|*.xcscheme|*.xcconfig|*.entitlements|*.json|\
+    *.yaml|*.yml|*.toml|*.env|*.config|*.storekit|*.xcstrings|*.xml|*.txt|\
+    *.strings|*.stringsdict)
+      case "$file" in
+        .ci-layer.toml|.github/dependabot.yml|.github/workflows/ci.yml|\
+        .github/workflows/generated-evidence.yml|\
+        LastDBCloud.xcodeproj/project.pbxproj|\
+        LastDBCloud.xcodeproj/xcshareddata/xcschemes/LastDBCloud.xcscheme|\
+        LastDBCloud/PrivacyInfo.xcprivacy)
+          ;;
+        *)
+          unapproved_storekit_resources+=("$file")
+          ;;
+      esac
+      ;;
+  esac
+done
+
+project_file=LastDBCloud.xcodeproj/project.pbxproj
+expected_project_object_ids="$(cat <<'OBJECTS'
+A10000000000000000000001
+A10000000000000000000002
+A10000000000000000000003
+A10000000000000000000004
+A10000000000000000000005
+A10000000000000000000006
+A10000000000000000000007
+A10000000000000000000008
+A10000000000000000000009
+A1000000000000000000000A
+A1000000000000000000000B
+A1000000000000000000000C
+A1000000000000000000000D
+A1000000000000000000000E
+A1000000000000000000000F
+OBJECTS
+)"
+actual_project_object_ids="$(
+  sed -nE 's/^[[:space:]]*([A-F0-9]{24}) = \{.*/\1/p' "$project_file" | sort
+)"
+expected_project_isa_inventory="$(cat <<'ISAS'
+PBXFileReference
+PBXFileSystemSynchronizedRootGroup
+PBXFrameworksBuildPhase
+PBXGroup
+PBXGroup
+PBXNativeTarget
+PBXProject
+PBXResourcesBuildPhase
+PBXSourcesBuildPhase
+XCBuildConfiguration
+XCBuildConfiguration
+XCBuildConfiguration
+XCBuildConfiguration
+XCConfigurationList
+XCConfigurationList
+ISAS
+)"
+actual_project_isa_inventory="$(
+  grep -Eo -- 'isa = [A-Za-z]+;' "$project_file" |
+    sed -E 's/isa = ([A-Za-z]+);/\1/' | sort
+)"
+expected_build_settings="$(cat <<'SETTINGS'
+ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+CODE_SIGN_STYLE = Automatic;
+CODE_SIGN_STYLE = Automatic;
+CURRENT_PROJECT_VERSION = 1;
+CURRENT_PROJECT_VERSION = 1;
+DEVELOPMENT_TEAM = "";
+DEVELOPMENT_TEAM = "";
+GENERATE_INFOPLIST_FILE = YES;
+GENERATE_INFOPLIST_FILE = YES;
+INFOPLIST_KEY_CFBundleDisplayName = "LastDB Cloud";
+INFOPLIST_KEY_CFBundleDisplayName = "LastDB Cloud";
+INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+MARKETING_VERSION = 0.1.0;
+MARKETING_VERSION = 0.1.0;
+PRODUCT_BUNDLE_IDENTIFIER = com.edgevector.lastdbcloud;
+PRODUCT_BUNDLE_IDENTIFIER = com.edgevector.lastdbcloud;
+PRODUCT_NAME = "$(TARGET_NAME)";
+PRODUCT_NAME = "$(TARGET_NAME)";
+SDKROOT = iphoneos;
+SDKROOT = iphoneos;
+SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+SWIFT_COMPILATION_MODE = wholemodule;
+SWIFT_EMIT_LOC_STRINGS = YES;
+SWIFT_VERSION = 5.0;
+SWIFT_VERSION = 5.0;
+TARGETED_DEVICE_FAMILY = 1;
+TARGETED_DEVICE_FAMILY = 1;
+VALIDATE_PRODUCT = YES;
+SETTINGS
+)"
+actual_build_settings="$(
+  sed -n '/buildSettings = {/,/};/p' "$project_file" |
+    sed -nE 's/^[[:space:]]*([^{}]+ = [^{}]+;)$/\1/p' | sort
+)"
+if [[ "$actual_project_object_ids" != "$expected_project_object_ids" ]] ||
+   [[ "$actual_project_isa_inventory" != "$expected_project_isa_inventory" ]] ||
+   [[ "$actual_build_settings" != "$expected_build_settings" ]] ||
+   [[ "$(shasum -a 256 "$project_file" | awk '{print $1}')" != "7a6a66e5933b898607f68baa962c64fccde69413642ccc52d336abb91f06464c" ]] ||
+   [[ "$(grep -Fc -- 'targets = (A10000000000000000000005);' "$project_file")" != "1" ]] ||
+   [[ "$(grep -Fc -- 'buildPhases = (A10000000000000000000009, A1000000000000000000000A, A1000000000000000000000B);' "$project_file")" != "1" ]] ||
+   [[ "$(grep -Fc -- 'fileSystemSynchronizedGroups = (A10000000000000000000006);' "$project_file")" != "1" ]] ||
+   [[ "$(grep -Fc -- 'A1000000000000000000000C = { isa = XCBuildConfiguration; buildSettings = { CLANG_ENABLE_MODULES = YES; SWIFT_VERSION = 5.0; }; name = Debug; };' "$project_file")" != "1" ]] ||
+   [[ "$(grep -Fc -- 'A1000000000000000000000D = { isa = XCBuildConfiguration; buildSettings = { CLANG_ENABLE_MODULES = YES; SWIFT_VERSION = 5.0; }; name = Release; };' "$project_file")" != "1" ]] ||
+   [[ "$(grep -Fc -- 'A10000000000000000000002 = { isa = XCConfigurationList; buildConfigurations = (A1000000000000000000000C, A1000000000000000000000D); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };' "$project_file")" != "1" ]] ||
+   [[ "$(grep -Fc -- 'A10000000000000000000008 = { isa = XCConfigurationList; buildConfigurations = (A1000000000000000000000E, A1000000000000000000000F); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };' "$project_file")" != "1" ]] ||
+   [[ "$(grep -Fc -- 'buildConfigurationList = A10000000000000000000002;' "$project_file")" != "1" ]] ||
+   [[ "$(grep -Fc -- 'buildConfigurationList = A10000000000000000000008;' "$project_file")" != "1" ]] ||
+   [[ "$(grep -Fc -- 'mainGroup = A10000000000000000000003;' "$project_file")" != "1" ]] ||
+   [[ "$(grep -Fc -- 'productRefGroup = A10000000000000000000004;' "$project_file")" != "1" ]] ||
+   [[ "$(grep -Fc -- 'productReference = A10000000000000000000007;' "$project_file")" != "1" ]] ||
+   [[ "$(grep -Fc -- 'isa = PBXFileSystemSynchronizedRootGroup; path = LastDBCloud; sourceTree = "<group>";' "$project_file")" != "1" ]] ||
+   [[ "$(grep -Fc -- 'isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = LastDBCloud.app; sourceTree = BUILT_PRODUCTS_DIR;' "$project_file")" != "1" ]] ||
+   [[ "$(grep -Fc -- 'isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;' "$project_file")" != "1" ]] ||
+   [[ "$(grep -Fc -- 'isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;' "$project_file")" != "1" ]] ||
+   [[ "$(grep -Fc -- 'isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;' "$project_file")" != "1" ]] ||
+   [[ "$(grep -Fc -- 'rootObject = A10000000000000000000001;' "$project_file")" != "1" ]]; then
+  unapproved_storekit_resources+=("LastDBCloud.xcodeproj/project.pbxproj")
+fi
+if [[ "${#unapproved_storekit_resources[@]}" != "0" ]]; then
+  printf '%s:1: unapproved StoreKit resource/configuration boundary\n' \
+    "${unapproved_storekit_resources[@]}"
+  echo "Synchronized resources and configuration must not feed StoreKit product configuration." >&2
+  exit 1
+fi
+
+production_root_compact="$(LC_ALL=C tr -d '[:space:]' < LastDBCloud/LastDBCloudApp.swift)"
+if [[ "$(grep -Fo -- 'commerce:.unconfigured()' <<<"$production_root_compact" | wc -l | tr -d ' ')" != "1" ]] ||
+   [[ "$production_root_compact" == *'.configured('* ]] ||
+   [[ "$production_root_compact" == *'StoreKitProductConfiguration'* ]] ||
+   [[ "$production_root_compact" == *'StoreKitCommerceClient('* ]]; then
+  echo "The production root must wire only StoreKitCommerceClient.unconfigured()." >&2
+  exit 1
+fi
+
+if grep -En -- '(https://|"Authorization"|URLSession|print\(|os_log|Logger\.)' \
+     LastDBCloud/StoreKitCommerceClient.swift; then
+  echo "StoreKit must remain isolated from endpoints, credentials, and sensitive logging." >&2
   exit 1
 fi
 
