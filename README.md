@@ -1,8 +1,10 @@
 # LastDB Cloud for iOS
 
-This repository contains the first, deliberately small LastDB Cloud iOS shell. It presents an honest account and subscription status: neither is configured yet.
+This repository contains the first, deliberately small LastDB Cloud iOS shell. It presents honest account, subscription, and compatible-app catalog states; none has a live source configured yet.
 
-The current app does not connect to LastDB, a backend, an account system, or StoreKit. It has no product identifiers, purchase controls, entitlement claims, catalog mutations, signing setup, or publication contract.
+The app can verify and render the existing `registry.store` signed catalog envelope when its host supplies the accepted environment context and pinned keys. It owns no catalog endpoint or production key. LastCorp is the initial managed app and continues through the existing Devices App extend owner; this app creates no device identity, private key, grant, or code. Native apps only open the publisher links carried by the verified catalog. The app never downloads or runs linked code.
+
+The current app does not connect to LastDB, a backend, an account system, or StoreKit. It has no product identifiers, catalog mutations, publication contract, third-party paid-app checkout, or executable mini-app delivery.
 
 ## Requirements
 

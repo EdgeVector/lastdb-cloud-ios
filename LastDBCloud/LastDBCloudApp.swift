@@ -5,7 +5,12 @@ struct LastDBCloudApp: App {
     var body: some Scene {
         WindowGroup {
             ProofStageReportingView(.accountShellNotConfigured) {
-                CloudAccountView()
+                TabView {
+                    CloudAccountView()
+                        .tabItem { Label("Cloud", systemImage: "cloud") }
+                    CompatibleAppsView()
+                        .tabItem { Label("Apps", systemImage: "square.grid.2x2") }
+                }
             }
         }
     }
