@@ -29,6 +29,58 @@ struct SignedNativeAppLink: Equatable, Identifiable {
     let url: URL
 
     var id: String { platform }
+
+    init?(platform: String, rawURL: String) {
+        guard Self.validPlatform(platform),
+              rawURL.utf8.count <= 512,
+              rawURL.hasPrefix("https://"),
+              !rawURL.unicodeScalars.contains(where: {
+                  CharacterSet.whitespacesAndNewlines.contains($0)
+                      || CharacterSet.controlCharacters.contains($0)
+              }),
+              let url = URL(string: rawURL),
+              Self.validURL(url, rawValue: rawURL, platform: platform)
+        else {
+            return nil
+        }
+        self.platform = platform
+        self.url = url
+    }
+
+    private static func validPlatform(_ value: String) -> Bool {
+        (1...24).contains(value.utf8.count)
+            && value.utf8.allSatisfy { byte in
+                (byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57) || byte == 45
+            }
+    }
+
+    private static func validURL(_ url: URL, rawValue: String, platform: String) -> Bool {
+        guard url.scheme == "https", url.user == nil, url.password == nil,
+              url.port == nil, let host = url.host, validHost(host) else {
+            return false
+        }
+        let authority = rawValue.dropFirst("https://".count).prefix {
+            $0 != "/" && $0 != "?" && $0 != "#"
+        }
+        guard String(authority) == host else { return false }
+        switch platform {
+        case "ios":
+            return host == "apps.apple.com" || host == "testflight.apple.com"
+        case "macos":
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func validHost(_ host: String) -> Bool {
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        return labels.count >= 2 && labels.allSatisfy { label in
+            !label.isEmpty && label.utf8.allSatisfy { byte in
+                (byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57) || byte == 45
+            }
+        }
+    }
 }
 
 enum CompatibleAppCatalogState: Equatable {
@@ -164,19 +216,14 @@ struct CompatibleAppCatalogVerifier {
                 throw CompatibleAppCatalogError.malformedDocument
             }
             let nativeApps = try row.nativeApps.map { link in
-                guard validToken(link.platform),
-                      link.url.utf8.count <= 512,
-                      link.url.hasPrefix("https://"),
-                      !link.url.unicodeScalars.contains(where: {
-                          CharacterSet.whitespacesAndNewlines.contains($0)
-                              || CharacterSet.controlCharacters.contains($0)
-                      }),
-                      let url = URL(string: link.url),
-                      validNativeURL(url, rawValue: link.url, platform: link.platform)
+                guard let nativeApp = SignedNativeAppLink(
+                    platform: link.platform,
+                    rawURL: link.url
+                )
                 else {
                     throw CompatibleAppCatalogError.malformedDocument
                 }
-                return SignedNativeAppLink(platform: link.platform, url: url)
+                return nativeApp
             }
             return CompatibleApp(
                 id: row.appId,
@@ -215,33 +262,6 @@ struct CompatibleAppCatalogVerifier {
             && !value.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 })
     }
 
-    private static func validNativeURL(_ url: URL, rawValue: String, platform: String) -> Bool {
-        guard url.scheme == "https", url.user == nil, url.password == nil,
-              url.port == nil, let host = url.host, validHost(host) else {
-            return false
-        }
-        let authority = rawValue.dropFirst("https://".count).prefix {
-            $0 != "/" && $0 != "?" && $0 != "#"
-        }
-        guard String(authority) == host else { return false }
-        switch platform {
-        case "ios":
-            return host == "apps.apple.com" || host == "testflight.apple.com"
-        case "macos":
-            return true
-        default:
-            return false
-        }
-    }
-
-    private static func validHost(_ host: String) -> Bool {
-        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
-        return labels.count >= 2 && labels.allSatisfy { label in
-            !label.isEmpty && label.utf8.allSatisfy { byte in
-                (byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57) || byte == 45
-            }
-        }
-    }
 }
 
 private struct SignedEnvelope: Decodable {
