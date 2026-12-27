@@ -184,8 +184,11 @@ actor CloudAccountClient {
         body: Data?,
         headers: [String: String] = [:]
     ) async throws -> Reply {
-        guard let url = URL(string: path, relativeTo: Self.apiBaseURL),
-              url.scheme == "https",
+        guard let relativeURL = URL(string: path, relativeTo: Self.apiBaseURL) else {
+            throw CloudAccountError.invalidEndpoint
+        }
+        let url = relativeURL.absoluteURL
+        guard url.scheme == "https",
               url.host == Self.apiBaseURL.host else {
             throw CloudAccountError.invalidEndpoint
         }
@@ -206,7 +209,7 @@ actor CloudAccountClient {
         do {
             let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse,
-                  http.url == url else {
+                  http.url?.absoluteURL == url else {
                 throw CloudAccountError.malformedReply
             }
             guard data.count <= Self.maximumReplyBytes else {
