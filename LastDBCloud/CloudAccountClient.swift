@@ -14,11 +14,13 @@ final class CloudAccountModel: ObservableObject {
     private var offeringApproved = false
     private var commerceTarget: StoreKitReconciliationTarget?
     private var commerceTargetGeneration: UInt64?
+    private var commerceTargetEstablishmentEpoch: UInt64?
     private var identityEpoch: UInt64 = 0
     private var policyGeneration: UInt64 = 0
     private var refreshRequestGeneration: UInt64 = 0
     private var appliedRefreshGeneration: UInt64 = 0
     private var lastCommerceEventGeneration: UInt64 = 0
+    private var retryEvidenceAvailable = false
     private var refreshInFlight = false
     private var queuedRefreshReason: CloudCheckReason?
     private var userOperationInFlight = false
@@ -40,9 +42,13 @@ final class CloudAccountModel: ObservableObject {
     }
 
     var actions: CloudCommerceActions {
+        commerceActions()
+    }
+
+    private func commerceActions() -> CloudCommerceActions {
         CloudCommerceActions(
             connect: { [weak self] in self?.startConnection() },
-            subscribe: checkoutIsAllowed && currentAuthorization != nil
+            subscribe: checkoutIsAllowed() && currentAuthorization != nil
                 ? { [weak self, authorization = currentAuthorization] in
                     self?.startPurchase(authorization)
                 }
@@ -67,7 +73,7 @@ final class CloudAccountModel: ObservableObject {
             retryApple: appleLoadCanRetry || (commerce.isConfigured && state.identity.isSignedIn)
                 ? { [weak self] in self?.startAppleRetry() }
                 : nil,
-            retryEvidence: evidenceRetryIsAllowed
+            retryEvidence: evidenceRetryIsAllowed()
                 ? { [weak self] in self?.startEvidenceRetry() }
                 : nil,
             retryCloud: state.identity.isSignedIn
@@ -76,9 +82,8 @@ final class CloudAccountModel: ObservableObject {
         )
     }
 
-    private var offeringIsReady: Bool {
-        if case .offeringReady = state.apple.presentationState { return true }
-        return false
+    private func loadedOfferingIsReady() -> Bool {
+        lastOffering != nil
     }
 
     private var appleLoadCanRetry: Bool {
@@ -90,12 +95,10 @@ final class CloudAccountModel: ObservableObject {
         }
     }
 
-    private var evidenceRetryIsAllowed: Bool {
-        guard state.identity.isSignedIn, commerce.isConfigured else { return false }
-        switch state.reconciliation {
-        case .evidencePending, .acceptedAwaitingUsable: return true
-        default: return false
-        }
+    private func evidenceRetryIsAllowed() -> Bool {
+        state.identity.isSignedIn
+            && commerce.isConfigured
+            && retryEvidenceAvailable
     }
 
     private var purchaseConfirmation: StoreKitPurchaseConfirmation? {
@@ -127,9 +130,9 @@ final class CloudAccountModel: ObservableObject {
         )
     }
 
-    private var checkoutIsAllowed: Bool {
+    private func checkoutIsAllowed() -> Bool {
         guard state.identity.isSignedIn,
-              offeringIsReady,
+              loadedOfferingIsReady(),
               offeringApproved,
               let policy = latestAuthoritativePolicy else {
             return false
@@ -153,7 +156,7 @@ final class CloudAccountModel: ObservableObject {
                   await refresh(reason: .subscribe),
                   let authorization = currentAuthorization,
                   authorization.target == renderedAuthorization.target,
-                  checkoutIsAllowed,
+                  checkoutIsAllowed(),
                   let offering = lastOffering,
                   let accountLabel = commerceTarget?.accountDisplayLabel,
                   !Task.isCancelled,
@@ -311,17 +314,24 @@ final class CloudAccountModel: ObservableObject {
         lastCommerceEventGeneration = update.generation
         if let eventEpoch = update.identityEpoch, eventEpoch != identityEpoch { return }
         switch update.event {
-        case .offeringLoading: setApple(.offeringLoading)
+        case .offeringLoading:
+            invalidateLoadedOffering(with: .offeringLoading)
         case let .offeringReady(offering):
             lastOffering = offering
             setApple(.offeringReady(offering))
         case let .offeringApprovalChanged(approved):
             offeringApproved = approved
             objectWillChange.send()
-        case .offeringUnconfigured: setApple(.offeringUnconfigured)
-        case .productNotReturned: setApple(.productNotReturned)
-        case let .offeringLoadFailed(failure): setApple(.offeringLoadFailed(failure))
-        case .offeringLoadUnknown: setApple(.offeringLoadUnknown)
+        case let .retryEvidenceAvailabilityChanged(available):
+            setRetryEvidenceAvailability(available)
+        case .offeringUnconfigured:
+            invalidateLoadedOffering(with: .offeringUnconfigured)
+        case .productNotReturned:
+            invalidateLoadedOffering(with: .productNotReturned)
+        case let .offeringLoadFailed(failure):
+            invalidateLoadedOffering(with: .offeringLoadFailed(failure))
+        case .offeringLoadUnknown:
+            invalidateLoadedOffering(with: .offeringLoadUnknown)
         case let .subscribing(offering):
             lastOffering = offering
             setApple(.subscribing(offering))
@@ -421,6 +431,17 @@ final class CloudAccountModel: ObservableObject {
         state.apple = observation
     }
 
+    private func invalidateLoadedOffering(with observation: AppleCommerceObservation) {
+        lastOffering = nil
+        setApple(observation)
+    }
+
+    private func setRetryEvidenceAvailability(_ available: Bool) {
+        guard retryEvidenceAvailable != available else { return }
+        objectWillChange.send()
+        retryEvidenceAvailable = available
+    }
+
     private func recordStableEvidenceFailure(
         transactionID: UInt64,
         failure: CloudCheckFailure
@@ -475,9 +496,21 @@ final class CloudAccountModel: ObservableObject {
     }
 
     private func establishCommerceTarget(epoch: UInt64) async {
-        guard commerce.isConfigured, epoch == identityEpoch else { return }
+        guard commerce.isConfigured,
+              state.identity.isSignedIn,
+              epoch == identityEpoch,
+              commerceTarget == nil,
+              commerceTargetEstablishmentEpoch != epoch else { return }
+        commerceTargetEstablishmentEpoch = epoch
+        defer {
+            if commerceTargetEstablishmentEpoch == epoch {
+                commerceTargetEstablishmentEpoch = nil
+            }
+        }
         guard let context = await commerce.authenticatedTargetEstablished(identityEpoch: epoch),
-              epoch == identityEpoch else { return }
+              state.identity.isSignedIn,
+              epoch == identityEpoch,
+              commerceTarget == nil else { return }
         commerceTarget = context.target
         commerceTargetGeneration = context.generation
         state.identity = .signedIn(accountLabel: context.target.accountDisplayLabel)
@@ -496,6 +529,7 @@ final class CloudAccountModel: ObservableObject {
             while refreshInFlight {
                 try? await Task.sleep(nanoseconds: 10_000_000)
             }
+            await establishCommerceTarget(epoch: identityEpoch)
             return currentAuthorization != nil
         }
         refreshInFlight = true
@@ -507,6 +541,7 @@ final class CloudAccountModel: ObservableObject {
             latestSucceeded = await performRefresh(reason: currentReason)
             nextReason = queuedRefreshReason
         }
+        await establishCommerceTarget(epoch: identityEpoch)
         return latestSucceeded
     }
 
@@ -560,7 +595,7 @@ final class CloudAccountModel: ObservableObject {
               fresh.identityEpoch == confirmed.identityEpoch,
               fresh.targetGeneration == confirmed.targetGeneration,
               fresh.target == confirmed.target else { return nil }
-        let allowed = requiresCheckout ? checkoutIsAllowed : managementIsAllowed
+        let allowed = requiresCheckout ? checkoutIsAllowed() : managementIsAllowed
         return allowed ? fresh : nil
     }
 
@@ -569,7 +604,7 @@ final class CloudAccountModel: ObservableObject {
         requiresCheckout: Bool
     ) -> Bool {
         guard authorization == currentAuthorization else { return false }
-        return requiresCheckout ? checkoutIsAllowed : managementIsAllowed
+        return requiresCheckout ? checkoutIsAllowed() : managementIsAllowed
     }
 
     private func loseIdentity(_ failure: CloudCheckFailure) {
@@ -598,6 +633,8 @@ final class CloudAccountModel: ObservableObject {
         lastReceived = nil
         commerceTarget = nil
         commerceTargetGeneration = nil
+        commerceTargetEstablishmentEpoch = nil
+        retryEvidenceAvailable = false
         policyGeneration &+= 1
         offeringApproved = false
         queuedRefreshReason = nil

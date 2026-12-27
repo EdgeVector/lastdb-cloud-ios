@@ -137,6 +137,7 @@ enum StoreKitCommerceEvent {
     case productNotReturned
     case offeringLoadFailed(AppleProductLoadFailure)
     case offeringLoadUnknown
+    case retryEvidenceAvailabilityChanged(Bool)
     case subscribing(AppleOffering)
     case pending
     case cancelled
@@ -292,6 +293,7 @@ final class StoreKitCommerceClient {
     private var updatesTask: Task<Void, Never>?
     private var processingTasks: [UInt64: ProcessingEntry] = [:]
     private var retainedProcessingResults: [UInt64: RetainedProcessingResult] = [:]
+    private var retryableUnfinishedTransactionIDs: Set<UInt64> = []
     private var finishStarted: Set<FinishKey> = []
     private var activeUserOperation: UUID?
 
@@ -335,18 +337,22 @@ final class StoreKitCommerceClient {
     }
 
     func authenticatedTargetEstablished(identityEpoch: UInt64) async -> StoreKitAuthenticatedTarget? {
-        invalidateIdentity(newEpoch: identityEpoch)
-        guard let established = (await refreshContext(for: identityEpoch)).session else {
+        if identityEpoch != self.identityEpoch {
+            invalidateIdentity(newEpoch: identityEpoch)
+        }
+        guard (await refreshContext(for: identityEpoch)).session != nil else {
             return nil
         }
         startObservingUpdates(for: identityEpoch)
         await processExistingTransactions(identityEpoch: identityEpoch)
-        guard identityEpoch == self.identityEpoch,
-              established.context.target == identityTarget,
-              established.targetGeneration == targetGeneration else { return nil }
+        guard let current = session,
+              current.identityEpoch == identityEpoch,
+              identityEpoch == self.identityEpoch,
+              current.context.target == identityTarget,
+              current.targetGeneration == targetGeneration else { return nil }
         return StoreKitAuthenticatedTarget(
-            target: established.context.target,
-            generation: established.targetGeneration
+            target: current.context.target,
+            generation: current.targetGeneration
         )
     }
 
@@ -367,8 +373,10 @@ final class StoreKitCommerceClient {
         guard identityEpoch == self.identityEpoch else { return }
         startObservingUpdates(for: identityEpoch)
         var results: [UInt64: ScanResult] = [:]
+        var unfinishedTransactionIDs: Set<UInt64> = []
         for await result in Transaction.unfinished {
             guard identityEpoch == self.identityEpoch else { return }
+            unfinishedTransactionIDs.insert(Self.transactionID(result))
             await processScanObservation(
                 result,
                 reason: .manualRetry,
@@ -377,6 +385,8 @@ final class StoreKitCommerceClient {
                 results: &results
             )
         }
+        guard identityEpoch == self.identityEpoch else { return }
+        reconcileRetryableEvidence(withUnfinished: unfinishedTransactionIDs)
         emit(
             .evidenceRetryFinished(Self.aggregateEvidenceRetry(results.values.map(\.result))),
             epoch: identityEpoch
@@ -445,8 +455,10 @@ final class StoreKitCommerceClient {
             try await AppStore.sync()
             guard operation == activeUserOperation, identityEpoch == self.identityEpoch else { return }
             var results: [UInt64: ScanResult] = [:]
+            var unfinishedTransactionIDs: Set<UInt64> = []
             for await result in Transaction.unfinished {
                 guard identityEpoch == self.identityEpoch else { return }
+                unfinishedTransactionIDs.insert(Self.transactionID(result))
                 await processScanObservation(
                     result,
                     reason: .restore,
@@ -454,6 +466,8 @@ final class StoreKitCommerceClient {
                     results: &results
                 )
             }
+            guard operation == activeUserOperation, identityEpoch == self.identityEpoch else { return }
+            reconcileRetryableEvidence(withUnfinished: unfinishedTransactionIDs)
             for await result in Transaction.currentEntitlements {
                 guard identityEpoch == self.identityEpoch else { return }
                 await processScanObservation(
@@ -543,8 +557,10 @@ final class StoreKitCommerceClient {
 
     private func processExistingTransactions(identityEpoch: UInt64) async {
         var results: [UInt64: ScanResult] = [:]
+        var unfinishedTransactionIDs: Set<UInt64> = []
         for await result in Transaction.unfinished {
             guard identityEpoch == self.identityEpoch else { return }
+            unfinishedTransactionIDs.insert(Self.transactionID(result))
             await processScanObservation(
                 result,
                 reason: .foreground,
@@ -552,6 +568,8 @@ final class StoreKitCommerceClient {
                 results: &results
             )
         }
+        guard identityEpoch == self.identityEpoch else { return }
+        reconcileRetryableEvidence(withUnfinished: unfinishedTransactionIDs)
         for await result in Transaction.currentEntitlements {
             guard identityEpoch == self.identityEpoch else { return }
             await processScanObservation(
@@ -676,6 +694,7 @@ final class StoreKitCommerceClient {
         for entry in processingTasks.values { entry.task.cancel() }
         processingTasks.removeAll()
         retainedProcessingResults.removeAll()
+        updateRetryableEvidence { $0.removeAll() }
         finishStarted.removeAll()
         reportOfferingApproval()
     }
@@ -691,6 +710,7 @@ final class StoreKitCommerceClient {
         for entry in processingTasks.values { entry.task.cancel() }
         processingTasks.removeAll()
         retainedProcessingResults.removeAll()
+        updateRetryableEvidence { $0.removeAll() }
         finishStarted.removeAll()
         reportOfferingApproval()
         emit(.reconciliationFailed(.authentication), epoch: expectedEpoch)
@@ -802,7 +822,7 @@ final class StoreKitCommerceClient {
                 case let .acceptedAwaitingUsable(disposition):
                     acceptedDisposition = disposition
                     retainedProcessingResults[identifier] = nil
-                case .evidencePending:
+                case .contextFailed, .evidencePending:
                     retainedProcessingResults[identifier] = nil
                 default:
                     return retained.result
@@ -870,6 +890,7 @@ final class StoreKitCommerceClient {
            quality == .unverified {
             return
         }
+        updateRetryEligibility(for: identifier, result: result, quality: quality)
         retainedProcessingResults[identifier] = RetainedProcessingResult(
             identityEpoch: epoch,
             quality: quality,
@@ -879,11 +900,51 @@ final class StoreKitCommerceClient {
 
     private func retainAcceptedDisposition(_ disposition: AcceptedDisposition) {
         guard disposition.identityEpoch == identityEpoch else { return }
+        updateRetryableEvidence { identifiers in
+            _ = identifiers.insert(disposition.transactionID)
+        }
         retainedProcessingResults[disposition.transactionID] = RetainedProcessingResult(
             identityEpoch: disposition.identityEpoch,
             quality: disposition.quality,
             result: .acceptedAwaitingUsable(disposition)
         )
+    }
+
+    private func updateRetryEligibility(
+        for identifier: UInt64,
+        result: ProcessingResult,
+        quality: VerificationQuality
+    ) {
+        switch result {
+        case .contextFailed where quality == .verified,
+             .evidencePending, .acceptedAwaitingUsable:
+            updateRetryableEvidence { identifiers in
+                _ = identifiers.insert(identifier)
+            }
+        case .contextFailed, .unverified, .reconciled, .acceptedStableFailure,
+             .conflict, .evidenceFailed:
+            updateRetryableEvidence { identifiers in
+                identifiers.remove(identifier)
+            }
+        case .irrelevant:
+            break
+        }
+    }
+
+    private func reconcileRetryableEvidence(withUnfinished identifiers: Set<UInt64>) {
+        updateRetryableEvidence { retryable in
+            retryable.formIntersection(identifiers)
+        }
+    }
+
+    private func updateRetryableEvidence(
+        _ mutation: (inout Set<UInt64>) -> Void
+    ) {
+        let wasAvailable = !retryableUnfinishedTransactionIDs.isEmpty
+        mutation(&retryableUnfinishedTransactionIDs)
+        let isAvailable = !retryableUnfinishedTransactionIDs.isEmpty
+        guard wasAvailable != isAvailable else { return }
+        emit(.retryEvidenceAvailabilityChanged(isAvailable), epoch: identityEpoch)
     }
 
     private func process(

@@ -278,6 +278,11 @@ struct CloudAccountView: View {
 
     @ViewBuilder
     private var actionSection: some View {
+        actionSectionContent()
+    }
+
+    @ViewBuilder
+    private func actionSectionContent() -> some View {
         Section("Actions") {
             ActionButton(
                 "Subscribe with Apple",
@@ -298,6 +303,13 @@ struct CloudAccountView: View {
                 systemImage: "arrow.triangle.2.circlepath",
                 action: actions.retryCloud
             )
+
+            ActionButton(
+                "Submit retained Apple evidence",
+                systemImage: "arrow.up.doc",
+                action: actions.retryEvidence
+            )
+            .accessibilityHint("Retries unfinished Apple evidence retained for this account.")
 
             ActionButton(
                 "Restore Apple purchase",
@@ -472,6 +484,11 @@ private struct ActionButton: View {
     }
 
     var body: some View {
+        actionButtonBody()
+    }
+
+    @ViewBuilder
+    private func actionButtonBody() -> some View {
         Button {
             action?()
         } label: {

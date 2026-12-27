@@ -395,6 +395,8 @@ func owningType(
 }
 
 let adapterPath = "LastDBCloud/StoreKitCommerceClient.swift"
+let accountPath = "LastDBCloud/CloudAccountClient.swift"
+let accountViewPath = "LastDBCloud/CloudAccountView.swift"
 let rootPath = "LastDBCloud/LastDBCloudApp.swift"
 let frameworkSymbols: Set<String> = ["StoreKit", "Product", "Transaction", "AppStore"]
 let guardedTypes: Set<String> = [
@@ -714,6 +716,369 @@ for fragment in requiredFragments where !adapterCompact.contains(fragment) {
         message: "immutable configured construction boundary is not structurally provable"
     ))
 }
+
+func occurrenceCount(of needle: String, in source: String) -> Int {
+    guard !needle.isEmpty else { return 0 }
+    var count = 0
+    var remainder = source[...]
+    while let range = remainder.range(of: needle) {
+        count += 1
+        remainder = remainder[range.upperBound...]
+    }
+    return count
+}
+
+func requireCanonicalDeclaration(
+    path: String,
+    kind: String,
+    name: String,
+    owner: String,
+    canonical: String,
+    message: String
+) {
+    guard let source = sources[path] else {
+        failures.append(Failure(
+            path: path,
+            token: Token(kind: .word(name), line: 1, column: 1),
+            message: "missing source for \(message)"
+        ))
+        return
+    }
+    let matches = source.declarations.indices.filter { index in
+        source.declarations[index].kind == kind
+            && source.declarations[index].name == name
+            && owningType(of: index, declarations: source.declarations)?.name == owner
+    }
+    guard matches.count == 1 else {
+        failures.append(Failure(
+            path: path,
+            token: source.tokens.first!,
+            message: "\(message) must have one parsed declaration"
+        ))
+        return
+    }
+    let declaration = source.declarations[matches[0]]
+    let actual = compact(tokens(in: declaration.range, from: source.tokens))
+    if actual != canonical {
+        failures.append(Failure(
+            path: path,
+            token: tokens(in: declaration.range, from: source.tokens).first
+                ?? source.tokens.first!,
+            message: message
+        ))
+    }
+}
+
+func requireDeclarationOccurrence(
+    path: String,
+    kind: String,
+    name: String,
+    owner: String,
+    fragment: String,
+    count: Int,
+    message: String
+) {
+    guard let source = sources[path] else { return }
+    let matches = source.declarations.indices.filter { index in
+        source.declarations[index].kind == kind
+            && source.declarations[index].name == name
+            && owningType(of: index, declarations: source.declarations)?.name == owner
+    }
+    guard matches.count == 1 else {
+        failures.append(Failure(
+            path: path,
+            token: source.tokens.first!,
+            message: "\(message) must have one parsed declaration"
+        ))
+        return
+    }
+    let declaration = source.declarations[matches[0]]
+    let declarationSource = compact(tokens(in: declaration.range, from: source.tokens))
+    if occurrenceCount(of: fragment, in: declarationSource) != count {
+        failures.append(Failure(
+            path: path,
+            token: tokens(in: declaration.range, from: source.tokens).first
+                ?? source.tokens.first!,
+            message: message
+        ))
+    }
+}
+
+requireCanonicalDeclaration(
+    path: adapterPath,
+    kind: "func_decl",
+    name: "authenticatedTargetEstablished(identityEpoch:)",
+    owner: "StoreKitCommerceClient",
+    canonical: "funcauthenticatedTargetEstablished(identityEpoch:UInt64)async->StoreKitAuthenticatedTarget?{ifidentityEpoch!=self.identityEpoch{invalidateIdentity(newEpoch:identityEpoch)}guard(awaitrefreshContext(for:identityEpoch)).session!=nilelse{returnnil}startObservingUpdates(for:identityEpoch)awaitprocessExistingTransactions(identityEpoch:identityEpoch)guardletcurrent=session,current.identityEpoch==identityEpoch,identityEpoch==self.identityEpoch,current.context.target==identityTarget,current.targetGeneration==targetGenerationelse{returnnil}returnStoreKitAuthenticatedTarget(target:current.context.target,generation:current.targetGeneration)}",
+    message: "target establishment must return only the current live post-scan session"
+)
+requireCanonicalDeclaration(
+    path: adapterPath,
+    kind: "func_decl",
+    name: "updateRetryEligibility(for:result:quality:)",
+    owner: "StoreKitCommerceClient",
+    canonical: "funcupdateRetryEligibility(foridentifier:UInt64,result:ProcessingResult,quality:VerificationQuality){switchresult{case.contextFailedwherequality==.verified,.evidencePending,.acceptedAwaitingUsable:updateRetryableEvidence{identifiersin_=identifiers.insert(identifier)}case.contextFailed,.unverified,.reconciled,.acceptedStableFailure,.conflict,.evidenceFailed:updateRetryableEvidence{identifiersinidentifiers.remove(identifier)}case.irrelevant:break}}",
+    message: "retry eligibility must survive context failure and clear only on terminal outcomes"
+)
+requireCanonicalDeclaration(
+    path: adapterPath,
+    kind: "func_decl",
+    name: "reconcileRetryableEvidence(withUnfinished:)",
+    owner: "StoreKitCommerceClient",
+    canonical: "funcreconcileRetryableEvidence(withUnfinishedidentifiers:Set<UInt64>){updateRetryableEvidence{retryableinretryable.formIntersection(identifiers)}}",
+    message: "completed unfinished scans must remove evidence no longer reported by StoreKit"
+)
+requireCanonicalDeclaration(
+    path: adapterPath,
+    kind: "func_decl",
+    name: "updateRetryableEvidence(_:)",
+    owner: "StoreKitCommerceClient",
+    canonical: "funcupdateRetryableEvidence(_mutation:(inoutSet<UInt64>)->Void){letwasAvailable=!retryableUnfinishedTransactionIDs.isEmptymutation(&retryableUnfinishedTransactionIDs)letisAvailable=!retryableUnfinishedTransactionIDs.isEmptyguardwasAvailable!=isAvailableelse{return}emit(.retryEvidenceAvailabilityChanged(isAvailable),epoch:identityEpoch)}",
+    message: "retry eligibility mutations must publish identity-scoped availability after mutation"
+)
+requireCanonicalDeclaration(
+    path: adapterPath,
+    kind: "func_decl",
+    name: "retryUnfinishedEvidence(identityEpoch:)",
+    owner: "StoreKitCommerceClient",
+    canonical: "funcretryUnfinishedEvidence(identityEpoch:UInt64)async{guardletoperation=beginUserOperation()else{return}defer{endUserOperation(operation)}emit(.evidenceRetryStarted,epoch:identityEpoch)guardidentityEpoch==self.identityEpochelse{return}startObservingUpdates(for:identityEpoch)varresults:[UInt64:ScanResult]=[:]varunfinishedTransactionIDs:Set<UInt64>=[]forawaitresultinTransaction.unfinished{guardidentityEpoch==self.identityEpochelse{return}unfinishedTransactionIDs.insert(Self.transactionID(result))awaitprocessScanObservation(result,reason:.manualRetry,identityEpoch:identityEpoch,mode:.explicitPendingRetry,results:&results)}guardidentityEpoch==self.identityEpochelse{return}reconcileRetryableEvidence(withUnfinished:unfinishedTransactionIDs)emit(.evidenceRetryFinished(Self.aggregateEvidenceRetry(results.values.map(\\.result))),epoch:identityEpoch)}",
+    message: "explicit evidence retry must reconcile retained IDs only after a complete unfinished scan"
+)
+requireCanonicalDeclaration(
+    path: adapterPath,
+    kind: "func_decl",
+    name: "restore(identityEpoch:)",
+    owner: "StoreKitCommerceClient",
+    canonical: "funcrestore(identityEpoch:UInt64)async{guardletoperation=beginUserOperation()else{return}defer{endUserOperation(operation)}emit(.restoring,epoch:identityEpoch)guardidentityEpoch==self.identityEpochelse{return}do{tryawaitAppStore.sync()guardoperation==activeUserOperation,identityEpoch==self.identityEpochelse{return}varresults:[UInt64:ScanResult]=[:]varunfinishedTransactionIDs:Set<UInt64>=[]forawaitresultinTransaction.unfinished{guardidentityEpoch==self.identityEpochelse{return}unfinishedTransactionIDs.insert(Self.transactionID(result))awaitprocessScanObservation(result,reason:.restore,identityEpoch:identityEpoch,results:&results)}guardoperation==activeUserOperation,identityEpoch==self.identityEpochelse{return}reconcileRetryableEvidence(withUnfinished:unfinishedTransactionIDs)forawaitresultinTransaction.currentEntitlements{guardidentityEpoch==self.identityEpochelse{return}awaitprocessScanObservation(result,reason:.restore,identityEpoch:identityEpoch,results:&results)}emit(.restoreFinished(Self.aggregateRestore(results.values.map(\\.result))),epoch:identityEpoch)}catch{emit(.failed,epoch:identityEpoch)}}",
+    message: "restore must reconcile retained IDs only after its epoch-correct complete unfinished scan"
+)
+requireCanonicalDeclaration(
+    path: adapterPath,
+    kind: "func_decl",
+    name: "processExistingTransactions(identityEpoch:)",
+    owner: "StoreKitCommerceClient",
+    canonical: "funcprocessExistingTransactions(identityEpoch:UInt64)async{varresults:[UInt64:ScanResult]=[:]varunfinishedTransactionIDs:Set<UInt64>=[]forawaitresultinTransaction.unfinished{guardidentityEpoch==self.identityEpochelse{return}unfinishedTransactionIDs.insert(Self.transactionID(result))awaitprocessScanObservation(result,reason:.foreground,identityEpoch:identityEpoch,results:&results)}guardidentityEpoch==self.identityEpochelse{return}reconcileRetryableEvidence(withUnfinished:unfinishedTransactionIDs)forawaitresultinTransaction.currentEntitlements{guardidentityEpoch==self.identityEpochelse{return}awaitprocessScanObservation(result,reason:.foreground,identityEpoch:identityEpoch,results:&results)}}",
+    message: "foreground transaction processing must reconcile retained IDs after a complete unfinished scan"
+)
+requireCanonicalDeclaration(
+    path: adapterPath,
+    kind: "func_decl",
+    name: "retain(_:for:epoch:quality:)",
+    owner: "StoreKitCommerceClient",
+    canonical: "funcretain(_result:ProcessingResult,foridentifier:UInt64,epoch:UInt64,quality:VerificationQuality){guardepoch==identityEpoch,result.shouldRetainelse{return}ifletretained=retainedProcessingResults[identifier],retained.identityEpoch==epoch,retained.quality==.verified,quality==.unverified{return}updateRetryEligibility(for:identifier,result:result,quality:quality)retainedProcessingResults[identifier]=RetainedProcessingResult(identityEpoch:epoch,quality:quality,result:result)}",
+    message: "retained processing results must update retry eligibility through the guarded transition"
+)
+requireCanonicalDeclaration(
+    path: adapterPath,
+    kind: "func_decl",
+    name: "retainAcceptedDisposition(_:)",
+    owner: "StoreKitCommerceClient",
+    canonical: "funcretainAcceptedDisposition(_disposition:AcceptedDisposition){guarddisposition.identityEpoch==identityEpochelse{return}updateRetryableEvidence{identifiersin_=identifiers.insert(disposition.transactionID)}retainedProcessingResults[disposition.transactionID]=RetainedProcessingResult(identityEpoch:disposition.identityEpoch,quality:disposition.quality,result:.acceptedAwaitingUsable(disposition))}",
+    message: "accepted unfinished evidence must remain retryable until terminal resolution"
+)
+requireCanonicalDeclaration(
+    path: adapterPath,
+    kind: "func_decl",
+    name: "identityLost(newEpoch:)",
+    owner: "StoreKitCommerceClient",
+    canonical: "funcidentityLost(newEpoch:UInt64){invalidateIdentity(newEpoch:newEpoch)}",
+    message: "identity loss must use the canonical identity invalidation path"
+)
+requireCanonicalDeclaration(
+    path: adapterPath,
+    kind: "func_decl",
+    name: "invalidateIdentity(newEpoch:)",
+    owner: "StoreKitCommerceClient",
+    canonical: "funcinvalidateIdentity(newEpoch:UInt64){identityEpoch=newEpochcontextRequestGeneration&+=1appliedContextGeneration=contextRequestGenerationtargetGeneration&+=1session=nilidentityTarget=nilactiveUserOperation=nilupdatesTask?.cancel()updatesTask=nilforentryinprocessingTasks.values{entry.task.cancel()}processingTasks.removeAll()retainedProcessingResults.removeAll()updateRetryableEvidence{$0.removeAll()}finishStarted.removeAll()reportOfferingApproval()}",
+    message: "identity invalidation must clear all identity-scoped retained evidence"
+)
+requireCanonicalDeclaration(
+    path: adapterPath,
+    kind: "func_decl",
+    name: "rejectChangedIdentityTarget(expectedEpoch:)",
+    owner: "StoreKitCommerceClient",
+    canonical: "funcrejectChangedIdentityTarget(expectedEpoch:UInt64){guardexpectedEpoch==identityEpochelse{return}session=nilidentityTarget=niltargetGeneration&+=1activeUserOperation=nilupdatesTask?.cancel()updatesTask=nilforentryinprocessingTasks.values{entry.task.cancel()}processingTasks.removeAll()retainedProcessingResults.removeAll()updateRetryableEvidence{$0.removeAll()}finishStarted.removeAll()reportOfferingApproval()emit(.reconciliationFailed(.authentication),epoch:expectedEpoch)}",
+    message: "identity target change must clear all identity-scoped retained evidence"
+)
+requireCanonicalDeclaration(
+    path: accountPath,
+    kind: "func_decl",
+    name: "loadedOfferingIsReady()",
+    owner: "CloudAccountModel",
+    canonical: "funcloadedOfferingIsReady()->Bool{lastOffering!=nil}",
+    message: "checkout readiness must use the durable loaded offering"
+)
+requireCanonicalDeclaration(
+    path: accountPath,
+    kind: "func_decl",
+    name: "evidenceRetryIsAllowed()",
+    owner: "CloudAccountModel",
+    canonical: "funcevidenceRetryIsAllowed()->Bool{state.identity.isSignedIn&&commerce.isConfigured&&retryEvidenceAvailable}",
+    message: "evidence retry must use the observable identity-scoped availability model"
+)
+requireCanonicalDeclaration(
+    path: accountPath,
+    kind: "func_decl",
+    name: "setRetryEvidenceAvailability(_:)",
+    owner: "CloudAccountModel",
+    canonical: "funcsetRetryEvidenceAvailability(_available:Bool){guardretryEvidenceAvailable!=availableelse{return}objectWillChange.send()retryEvidenceAvailable=available}",
+    message: "retry availability changes must invalidate the rendered account actions"
+)
+requireCanonicalDeclaration(
+    path: accountPath,
+    kind: "func_decl",
+    name: "checkoutIsAllowed()",
+    owner: "CloudAccountModel",
+    canonical: "funccheckoutIsAllowed()->Bool{guardstate.identity.isSignedIn,loadedOfferingIsReady(),offeringApproved,letpolicy=latestAuthoritativePolicyelse{returnfalse}returnpolicy.configured&&policy.canCheckout&&!policy.reviewRequired}",
+    message: "checkout must require the durable offering and fresh server-authoritative policy"
+)
+requireCanonicalDeclaration(
+    path: accountPath,
+    kind: "func_decl",
+    name: "invalidateLoadedOffering(with:)",
+    owner: "CloudAccountModel",
+    canonical: "funcinvalidateLoadedOffering(withobservation:AppleCommerceObservation){lastOffering=nilsetApple(observation)}",
+    message: "every offering load failure must invalidate the durable offering"
+)
+requireCanonicalDeclaration(
+    path: accountPath,
+    kind: "func_decl",
+    name: "establishCommerceTarget(epoch:)",
+    owner: "CloudAccountModel",
+    canonical: "funcestablishCommerceTarget(epoch:UInt64)async{guardcommerce.isConfigured,state.identity.isSignedIn,epoch==identityEpoch,commerceTarget==nil,commerceTargetEstablishmentEpoch!=epochelse{return}commerceTargetEstablishmentEpoch=epochdefer{ifcommerceTargetEstablishmentEpoch==epoch{commerceTargetEstablishmentEpoch=nil}}guardletcontext=awaitcommerce.authenticatedTargetEstablished(identityEpoch:epoch),state.identity.isSignedIn,epoch==identityEpoch,commerceTarget==nilelse{return}commerceTarget=context.targetcommerceTargetGeneration=context.generationstate.identity=.signedIn(accountLabel:context.target.accountDisplayLabel)}",
+    message: "target adoption must be signed-in, same-epoch, absent-target, and single-flight"
+)
+requireCanonicalDeclaration(
+    path: accountPath,
+    kind: "func_decl",
+    name: "refresh(reason:)",
+    owner: "CloudAccountModel",
+    canonical: "funcrefresh(reason:CloudCheckReason)async->Bool{guardstate.identity.isSignedInelse{returnfalse}ifrefreshInFlight{queuedRefreshReason=reasonwhilerefreshInFlight{try?awaitTask.sleep(nanoseconds:10_000_000)}awaitestablishCommerceTarget(epoch:identityEpoch)returncurrentAuthorization!=nil}refreshInFlight=truedefer{refreshInFlight=false}varnextReason:CloudCheckReason?=reasonvarlatestSucceeded=falsewhileletcurrentReason=nextReason{queuedRefreshReason=nillatestSucceeded=awaitperformRefresh(reason:currentReason)nextReason=queuedRefreshReason}awaitestablishCommerceTarget(epoch:identityEpoch)returnlatestSucceeded}",
+    message: "every signed-in payment refresh path must retry live commerce target establishment"
+)
+requireCanonicalDeclaration(
+    path: accountViewPath,
+    kind: "func_decl",
+    name: "actionSectionContent()",
+    owner: "CloudAccountView",
+    canonical: "funcactionSectionContent()->someView{Section(\"+\"){ActionButton(\"+\",systemImage:\"+\",action:actions.subscribe).accessibilityHint(\"+\")ActionButton(\"+\",systemImage:\"+\",action:actions.manage).accessibilityHint(\"+\")ActionButton(\"+\",systemImage:\"+\",action:actions.retryCloud)ActionButton(\"+\",systemImage:\"+\",action:actions.retryEvidence).accessibilityHint(\"+\")ActionButton(\"+\",systemImage:\"+\",action:actions.restore).accessibilityHint(\"+\")}}",
+    message: "the general actions UI must keep retained evidence retry visibly reachable"
+)
+requireCanonicalDeclaration(
+    path: accountViewPath,
+    kind: "func_decl",
+    name: "actionButtonBody()",
+    owner: "ActionButton",
+    canonical: "funcactionButtonBody()->someView{Button{action?()}label:{ifletsystemImage{Label(title,systemImage:systemImage)}else{Text(title)}}.disabled(action==nil)}",
+    message: "action buttons must be disabled exactly when their modeled action is absent"
+)
+
+guard let accountSource = sources[accountPath] else {
+    fatalError("missing Cloud account source")
+}
+let accountCompact = compact(accountSource.tokens[...])
+requireDeclarationOccurrence(
+    path: accountPath,
+    kind: "func_decl",
+    name: "commerceActions()",
+    owner: "CloudAccountModel",
+    fragment: "retryEvidence:evidenceRetryIsAllowed()?{[weakself]inself?.startEvidenceRetry()}:nil",
+    count: 1,
+    message: "CloudCommerceActions must map retry evidence to the modeled retry handler"
+)
+requireDeclarationOccurrence(
+    path: accountPath,
+    kind: "func_decl",
+    name: "commerceActions()",
+    owner: "CloudAccountModel",
+    fragment: "retryEvidence:",
+    count: 1,
+    message: "CloudCommerceActions must contain exactly one retry evidence mapping"
+)
+requireDeclarationOccurrence(
+    path: accountPath,
+    kind: "func_decl",
+    name: "receive(_:)",
+    owner: "CloudAccountModel",
+    fragment: "caselet.retryEvidenceAvailabilityChanged(available):setRetryEvidenceAvailability(available)",
+    count: 1,
+    message: "commerce retry availability updates must flow into the observable account model"
+)
+requireDeclarationOccurrence(
+    path: accountPath,
+    kind: "func_decl",
+    name: "clearIdentityScopedState()",
+    owner: "CloudAccountModel",
+    fragment: "retryEvidenceAvailable=false",
+    count: 1,
+    message: "identity loss must clear modeled retry availability"
+)
+let accountViewCompact = compact(sources[accountViewPath]!.tokens[...])
+if occurrenceCount(of: "varactionSection:someView{actionSectionContent()}", in: accountViewCompact) != 1 {
+    failures.append(Failure(
+        path: accountViewPath,
+        token: sources[accountViewPath]!.tokens.first!,
+        message: "the actions section must directly render its structurally guarded content"
+    ))
+}
+if occurrenceCount(
+    of: "varactions:CloudCommerceActions{commerceActions()}",
+    in: accountCompact
+) != 1 {
+    failures.append(Failure(
+        path: accountPath,
+        token: accountSource.tokens.first!,
+        message: "the published commerce actions must directly use the guarded mapping"
+    ))
+}
+if occurrenceCount(of: "varbody:someView{actionButtonBody()}", in: accountViewCompact) != 1 {
+    failures.append(Failure(
+        path: accountViewPath,
+        token: sources[accountViewPath]!.tokens.first!,
+        message: "ActionButton body must directly render its guarded conditional enablement"
+    ))
+}
+for fragment in [
+    "case.offeringLoading:invalidateLoadedOffering(with:.offeringLoading)",
+    "case.offeringUnconfigured:invalidateLoadedOffering(with:.offeringUnconfigured)",
+    "case.productNotReturned:invalidateLoadedOffering(with:.productNotReturned)",
+    "caselet.offeringLoadFailed(failure):invalidateLoadedOffering(with:.offeringLoadFailed(failure))",
+    "case.offeringLoadUnknown:invalidateLoadedOffering(with:.offeringLoadUnknown)",
+] where occurrenceCount(of: fragment, in: accountCompact) != 1 {
+    failures.append(Failure(
+        path: accountPath,
+        token: accountSource.tokens.first!,
+        message: "all offering load outcomes must use the invalidating transition"
+    ))
+}
+if occurrenceCount(of: "lastOffering=", in: accountCompact) != 3
+    || occurrenceCount(of: "lastOffering=nil", in: accountCompact) != 1
+    || occurrenceCount(of: "lastOffering=offering", in: accountCompact) != 2 {
+    failures.append(Failure(
+        path: accountPath,
+        token: accountSource.tokens.first!,
+        message: "durable offering assignments changed outside the guarded load transitions"
+    ))
+}
+
+if occurrenceCount(of: "retryableUnfinishedTransactionIDs", in: adapterCompact) != 4
+    || occurrenceCount(of: "retryEvidenceAvailabilityChanged", in: adapterCompact) != 2
+    || occurrenceCount(of: "invalidateIdentity(newEpoch:", in: adapterCompact) != 3 {
+    failures.append(Failure(
+        path: adapterPath,
+        token: adapterTokens.first!,
+        message: "retained evidence or identity invalidation gained an unguarded mutation path"
+    ))
+}
+requireDeclarationOccurrence(
+    path: adapterPath,
+    kind: "func_decl",
+    name: "processCoalesced(_:reason:identityEpoch:mode:)",
+    owner: "StoreKitCommerceClient",
+    fragment: "case.contextFailed,.evidencePending:retainedProcessingResults[identifier]=nil",
+    count: 1,
+    message: "explicit retained-evidence retry must reattempt after transient context failure"
+)
 for mutation in [
     "configuration.identifiers=", "configuration.primaryIdentifier=",
     "configuration.identifiers.insert(", "configuration.identifiers.remove(",
