@@ -102,10 +102,14 @@ final class CloudAccountModel: ObservableObject {
 actor CloudAccountClient {
     private static let apiBaseURL = URL(string: "https://api.lastdb.com")!
     private static let maximumReplyBytes = 65_536
+    private static let maximumAttempts = 3
+    private static let defaultRetryDelayMilliseconds: UInt64 = 1_000
+    private static let maximumRetryDelayMilliseconds: UInt64 = 30_000
 
     private let credentials = CloudCredentialStore()
     private let redirectBlocker: CloudRedirectBlocker
     private let session: URLSession
+    private var retryNotBefore: [String: Date] = [:]
 
     init() {
         let configuration = URLSessionConfiguration.ephemeral
@@ -243,36 +247,58 @@ actor CloudAccountClient {
             request.setValue(value, forHTTPHeaderField: name)
         }
 
+        try await waitForRetryWindow(path: path)
+        var attempt = 1
         do {
-            let (bytes, response) = try await session.bytes(for: request)
-            guard let http = response as? HTTPURLResponse,
-                  http.url?.absoluteURL == url else {
-                bytes.task.cancel()
-                throw CloudAccountError.malformedReply
-            }
-            guard http.expectedContentLength <= Int64(Self.maximumReplyBytes) else {
-                bytes.task.cancel()
-                throw CloudAccountError.malformedReply
-            }
-            var data = Data()
-            if http.expectedContentLength > 0 {
-                data.reserveCapacity(Int(http.expectedContentLength))
-            }
-            for try await byte in bytes {
-                guard data.count < Self.maximumReplyBytes else {
+            while true {
+                let (bytes, response) = try await session.bytes(for: request)
+                guard let http = response as? HTTPURLResponse,
+                      http.url?.absoluteURL == url else {
                     bytes.task.cancel()
                     throw CloudAccountError.malformedReply
                 }
-                data.append(byte)
-            }
-            guard http.statusCode == 200 else {
-                let refusal = try? JSONDecoder().decode(CloudAPIRefusal.self, from: data)
-                throw CloudAccountError.httpStatus(http.statusCode, refusal)
-            }
-            do {
-                return try JSONDecoder().decode(Reply.self, from: data)
-            } catch {
-                throw CloudAccountError.malformedReply
+                guard http.expectedContentLength <= Int64(Self.maximumReplyBytes) else {
+                    bytes.task.cancel()
+                    throw CloudAccountError.malformedReply
+                }
+                var data = Data()
+                if http.expectedContentLength > 0 {
+                    data.reserveCapacity(Int(http.expectedContentLength))
+                }
+                for try await byte in bytes {
+                    guard data.count < Self.maximumReplyBytes else {
+                        bytes.task.cancel()
+                        throw CloudAccountError.malformedReply
+                    }
+                    data.append(byte)
+                }
+                guard http.statusCode == 200 else {
+                    let refusal = try? JSONDecoder().decode(CloudAPIRefusal.self, from: data)
+                    guard Self.shouldRetry(status: http.statusCode, refusal: refusal) else {
+                        retryNotBefore[path] = nil
+                        throw CloudAccountError.httpStatus(http.statusCode, refusal)
+                    }
+                    let delay = min(
+                        refusal?.retryAfterMilliseconds
+                            ?? Self.defaultRetryDelayMilliseconds,
+                        Self.maximumRetryDelayMilliseconds
+                    )
+                    retryNotBefore[path] = Date().addingTimeInterval(
+                        TimeInterval(delay) / 1_000
+                    )
+                    guard attempt < Self.maximumAttempts else {
+                        throw CloudAccountError.httpStatus(http.statusCode, refusal)
+                    }
+                    attempt += 1
+                    try await waitForRetryWindow(path: path)
+                    continue
+                }
+                retryNotBefore[path] = nil
+                do {
+                    return try JSONDecoder().decode(Reply.self, from: data)
+                } catch {
+                    throw CloudAccountError.malformedReply
+                }
             }
         } catch let error as CloudAccountError {
             throw error
@@ -288,6 +314,22 @@ actor CloudAccountClient {
         } catch {
             throw CloudAccountError.service
         }
+    }
+
+    private func waitForRetryWindow(path: String) async throws {
+        guard let deadline = retryNotBefore[path] else { return }
+        let delay = deadline.timeIntervalSinceNow
+        if delay > 0 {
+            try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+        }
+        retryNotBefore[path] = nil
+    }
+
+    private static func shouldRetry(status: Int, refusal: CloudAPIRefusal?) -> Bool {
+        guard let refusal, refusal.hasKnownCode else {
+            return status == 429 || status == 503
+        }
+        return refusal.retryable
     }
 
     private static func randomBytes(count: Int) throws -> Data {
@@ -356,6 +398,30 @@ struct CloudAPIRefusal: Decodable {
     let requestID: String?
     let field: String?
     let check: String?
+
+    fileprivate var hasKnownCode: Bool {
+        Self.knownCodes.contains(code)
+    }
+
+    private static let knownCodes: Set<String> = [
+        "auth_failed",
+        "paid_account_required",
+        "forbidden",
+        "not_found",
+        "conflict",
+        "already_exists",
+        "invalid_request",
+        "rate_limited",
+        "quota_exceeded",
+        "internal",
+        "unavailable",
+        "app_api_version_mismatch",
+        "app_not_found",
+        "invalid_app_manifest",
+        "listing_not_found",
+        "version_not_found",
+        "stale_publisher_key",
+    ]
 
     private enum CodingKeys: String, CodingKey {
         case code
