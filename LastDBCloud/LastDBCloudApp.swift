@@ -12,21 +12,7 @@ struct LastDBCloudApp: App {
 
 private struct LastDBCloudRootView: View {
     var body: some View {
-        if Self.proofStageReportingRequested {
-            ProofStageReportingView(.accountShellNotConfigured) {
-                AccountTabs(state: .notConfigured, actions: .unavailable)
-            }
-        } else {
-            LiveAccountRootView()
-        }
-    }
-
-    private static var proofStageReportingRequested: Bool {
-        #if DEBUG
-        ProcessInfo.processInfo.arguments.contains("--proof-stage-reporting")
-        #else
-        false
-        #endif
+        LiveAccountRootView()
     }
 }
 
@@ -41,32 +27,31 @@ private struct LiveAccountRootView: View {
 }
 
 private struct AccountTabs: View {
+    private enum Tab: Hashable {
+        case cloud
+        case apps
+    }
+
     let state: CloudCommerceState
     let actions: CloudCommerceActions
+    @State private var selectedTab: Tab
+
+    init(state: CloudCommerceState, actions: CloudCommerceActions) {
+        self.state = state
+        self.actions = actions
+        _selectedTab = State(
+            initialValue: ProofStageReporter.appsTabRequested ? .apps : .cloud
+        )
+    }
 
     var body: some View {
-        TabView {
+        TabView(selection: $selectedTab) {
             CloudAccountView(state: state, actions: actions)
                 .tabItem { Label("Cloud", systemImage: "cloud") }
+                .tag(Tab.cloud)
             CompatibleAppsView()
                 .tabItem { Label("Apps", systemImage: "square.grid.2x2") }
+                .tag(Tab.apps)
         }
-    }
-}
-
-private struct ProofStageReportingView<Content: View>: View {
-    private let stage: ProofStage
-    private let content: Content
-
-    init(_ stage: ProofStage, @ViewBuilder content: () -> Content) {
-        self.stage = stage
-        self.content = content()
-    }
-
-    var body: some View {
-        content
-            .onAppear {
-                ProofStageReporter.reportAppearanceIfRequested(stage)
-            }
     }
 }

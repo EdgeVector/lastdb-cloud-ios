@@ -15,10 +15,12 @@ No concrete StoreKit identifiers, reconciliation endpoint, credentials, or produ
 - Xcode 16 or newer
 - iOS 17 or newer
 
-Open `LastDBCloud.xcodeproj`, select the `LastDBCloud` scheme, and run on an iOS simulator. CI creates and owns a temporary simulator, builds without signing, installs and launches the app, and reads the proof-only stage marker after the account shell appears. It verifies that the temporary simulator is shut down and removed before reporting cleanup.
+Open `LastDBCloud.xcodeproj`, select the `LastDBCloud` scheme, and run on an iOS simulator. CI creates and owns a temporary simulator, builds without signing, installs the exact app, and launches the production `LiveAccountRootView`. It waits for proof-only appearance markers attached to the real visible accessibility rows, captures the Cloud tab, relaunches the same installed app with the real Apps tab selected, and captures the catalog state. It verifies that the temporary simulator is shut down and removed before reporting cleanup.
 
 ## Proof boundary
 
-The Debug app records `account_shell_not_configured` from the account shell's appearance path only when launched with `--proof-stage-reporting`. The proof script requires that exact stage. This marker proves that this static shell reached its intended screen. It does not prove account, subscription, SDK, billing, or cloud behavior.
+The Debug app records `account_not_connected`, `storekit_unconfigured`, and `catalog_not_configured` only when launched with `--proof-stage-reporting`. These markers are modifiers on the production views; the flag never replaces `AccountTabs` or bypasses `LiveAccountRootView`. For the second launch, `--proof-selected-tab=apps` selects the actual Apps tab only when stage reporting is also enabled. It does not inject a catalog or alter either model.
 
-Raw build output and simulator data stay outside Git. CI retains only its selected stage and screenshot artifacts.
+The retained `cloud-account-storekit.png` is limited to the fresh simulator's visible signed-out account and unconfigured Apple subscription state. The retained `apps-catalog.png` is limited to the actual Apps tab's visible unconfigured signed-catalog state. This proof makes no request to LastDB Cloud, AWS, StoreKit, billing, catalog, or Devices services; proves no identity, product, purchase, entitlement, transaction, signed catalog, or Devices handoff; and does not expand the separate Devices 0.2.x release gate.
+
+Raw build output and simulator data stay outside Git. CI retains only `cloud-stages.txt`, `cloud-account-storekit.png`, `catalog-stage.txt`, and `apps-catalog.png`.

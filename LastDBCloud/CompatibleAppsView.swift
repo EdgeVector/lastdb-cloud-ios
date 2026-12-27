@@ -46,6 +46,8 @@ struct CompatibleAppsView: View {
                 detail: "No signed catalog source is configured in this version.",
                 systemImage: "square.grid.2x2"
             )
+            .accessibilityIdentifier("apps.catalog.not-configured")
+            .reportProofStageOnAppearance(.catalogNotConfigured)
         case .loading:
             Section { CatalogProgressRow(title: "Checking compatible apps…") }
         case let .offline(lastVerified):
