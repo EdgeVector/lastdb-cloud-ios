@@ -42,11 +42,15 @@ grep_repo_report() {
 
 source_files=()
 app_source_files=()
+non_network_app_source_files=()
 while IFS= read -r -d '' file; do
   if [[ "$file" != .* && "$file" != */.* && -f "$file" && ! -L "$file" ]]; then
     source_files+=("$file")
     if [[ "$file" == LastDBCloud/* ]]; then
       app_source_files+=("$file")
+      if [[ "$file" != "LastDBCloud/CloudAccountClient.swift" ]]; then
+        non_network_app_source_files+=("$file")
+      fi
     fi
   fi
 done < <(git ls-files --cached --others --exclude-standard -z -- LastDBCloud LastDBCloud.xcodeproj)
@@ -65,10 +69,11 @@ if grep_files_report \
   exit 1
 fi
 
-if grep_files_report \
-  '(URLSession|downloadTask|dataTask|Process\(|NSTask|dlopen|lastdb-device-v1\.|DeviceCode\(|devices add|publisher_sig)' \
-  "${app_source_files[@]}"; then
-  echo "Catalog UI must not fetch, execute, or create a competing device or publisher flow." >&2
+if grep_files_report '(URLSession)' "${non_network_app_source_files[@]}" || \
+  grep_files_report \
+    '(downloadTask|dataTask|Process\(|NSTask|dlopen|lastdb-device-v1\.|DeviceCode\(|devices add|publisher_sig)' \
+    "${app_source_files[@]}"; then
+  echo "Only the Cloud account client may use URLSession; app source must not download, execute, or create a competing device or publisher flow." >&2
   exit 1
 fi
 
