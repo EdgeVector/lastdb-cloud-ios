@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    name: source
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: scripts/source-checks.sh
+
+  simulator-proof:
+    name: simulator-proof
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Build, install, launch, and read stage
+        run: scripts/simulator-proof.sh
+      - name: Retain selected proof
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: simulator-proof
+          path: ${{ runner.temp }}/lastdb-cloud-ios-proof/
+          if-no-files-found: error
+          retention-days: 14
+
+  ci-required:
+    name: ci-required
+    if: always()
+    needs: [source, simulator-proof]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require source and simulator proof
+        env:
+          SOURCE_RESULT: ${{ needs.source.result }}
+          SIMULATOR_PROOF_RESULT: ${{ needs.simulator-proof.result }}
+        run: |
+          [[ "$SOURCE_RESULT" == "success" ]]
+          [[ "$SIMULATOR_PROOF_RESULT" == "success" ]]

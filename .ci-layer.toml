@@ -1,0 +1,3 @@
+# CI may build this self-contained app shell without private services or sibling repositories.
+layer = "app"
+depends_on = []
