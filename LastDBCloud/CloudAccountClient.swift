@@ -180,7 +180,7 @@ actor CloudAccountClient {
             bearer: apiKey,
             body: nil
         )
-        guard response.accountID == saved.expectedAccountID else {
+        guard response.accountID == (try saved.expectedAccountID) else {
             throw CloudAccountError.malformedReply
         }
         return CloudPaymentStatusObservation(response: response, receivedAt: Date())
@@ -254,10 +254,6 @@ actor CloudAccountClient {
                 bytes.task.cancel()
                 throw CloudAccountError.malformedReply
             }
-            guard http.statusCode == 200 else {
-                bytes.task.cancel()
-                throw CloudAccountError.httpStatus(http.statusCode)
-            }
             var data = Data()
             if http.expectedContentLength > 0 {
                 data.reserveCapacity(Int(http.expectedContentLength))
@@ -268,6 +264,10 @@ actor CloudAccountClient {
                     throw CloudAccountError.malformedReply
                 }
                 data.append(byte)
+            }
+            guard http.statusCode == 200 else {
+                let refusal = try? JSONDecoder().decode(CloudAPIRefusal.self, from: data)
+                throw CloudAccountError.httpStatus(http.statusCode, refusal)
             }
             do {
                 return try JSONDecoder().decode(Reply.self, from: data)
@@ -312,7 +312,7 @@ enum CloudAccountError: Error {
     case malformedReply
     case invalidEndpoint
     case credentialStore
-    case httpStatus(Int)
+    case httpStatus(Int, CloudAPIRefusal?)
 
     var checkFailure: CloudCheckFailure {
         switch self {
@@ -322,7 +322,7 @@ enum CloudAccountError: Error {
             return .timeout
         case .malformedReply, .invalidEndpoint:
             return .malformedReply
-        case .httpStatus(401):
+        case .httpStatus(401, _):
             return .authentication
         case .signedOut, .service, .credentialStore, .httpStatus:
             return .service
@@ -331,17 +331,26 @@ enum CloudAccountError: Error {
 
     fileprivate var endsRegistrationOperation: Bool {
         switch self {
-        case let .httpStatus(status):
-            return (400..<500).contains(status)
-                && status != 408
-                && status != 409
-                && status != 425
-                && status != 429
+        case let .httpStatus(status, refusal):
+            guard let refusal else { return false }
+            switch status {
+            case 400, 401:
+                return refusal.code == (status == 400 ? "invalid_request" : "auth_failed")
+            case 409:
+                return refusal.code == "conflict" && refusal.field == "nonce"
+            default:
+                return false
+            }
         case .signedOut, .offline, .timeout, .service, .malformedReply,
              .invalidEndpoint, .credentialStore:
             return false
         }
     }
+}
+
+struct CloudAPIRefusal: Decodable {
+    let code: String
+    let field: String?
 }
 
 private final class CloudRedirectBlocker: NSObject, URLSessionTaskDelegate {
