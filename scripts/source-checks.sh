@@ -126,8 +126,40 @@ require_simulator_proof_fragment \
   $'xcrun simctl install "$device_id" "$app_path"\nxcrun simctl launch "$device_id" "$bundle_id" --proof-stage-reporting' \
   "the successful install and proof launch contract changed"
 require_simulator_proof_fragment \
-  $'printf \'%s\\n\' "$actual_stage" >"$proof_root/stage.txt"\n[[ "$actual_stage" == "$expected_stage" ]]\nxcrun simctl io "$device_id" screenshot "$proof_root/account-shell.png"' \
-  "the successful stage and proof artifact contract changed"
+  $'xcrun simctl terminate "$device_id" "$bundle_id"\nxcrun simctl launch "$device_id" "$bundle_id" \\\n  --proof-stage-reporting --proof-selected-tab=apps' \
+  "the production Apps tab proof launch contract changed"
+require_simulator_proof_fragment \
+  $'printf \'%s\\n%s\\n\' "$expected_account_stage" "$expected_storekit_stage" \\\n  >"$proof_root/cloud-stages.txt"\nxcrun simctl io "$device_id" screenshot "$proof_root/cloud-account-storekit.png"' \
+  "the visible account and StoreKit proof artifact contract changed"
+require_simulator_proof_fragment \
+  $'printf \'%s\\n\' "$expected_catalog_stage" >"$proof_root/catalog-stage.txt"\nxcrun simctl io "$device_id" screenshot "$proof_root/apps-catalog.png"' \
+  "the visible catalog proof artifact contract changed"
+
+for visible_proof_fragment in \
+  '.accessibilityIdentifier("cloud.account.not-connected")' \
+  '.reportProofStageOnAppearance(.accountNotConnected)' \
+  '.accessibilityIdentifier("cloud.storekit.unconfigured")' \
+  '.reportProofStageOnAppearance(.storeKitUnconfigured)'; do
+  if ! grep -Fq -- "$visible_proof_fragment" LastDBCloud/CloudAccountView.swift; then
+    echo "The production Cloud view lost a required visible proof state." >&2
+    exit 1
+  fi
+done
+for visible_proof_fragment in \
+  '.accessibilityIdentifier("apps.catalog.not-configured")' \
+  '.reportProofStageOnAppearance(.catalogNotConfigured)'; do
+  if ! grep -Fq -- "$visible_proof_fragment" LastDBCloud/CompatibleAppsView.swift; then
+    echo "The production Apps view lost its required visible catalog proof state." >&2
+    exit 1
+  fi
+done
+if [[ "$(grep -Ec -- 'case (accountNotConnected|storeKitUnconfigured|catalogNotConfigured) = ' \
+  LastDBCloud/ProofStageReporter.swift)" -ne 3 ]] \
+  || ! grep -Fq -- 'arguments.contains(launchArgument) && arguments.contains(appsTabArgument)' \
+    LastDBCloud/ProofStageReporter.swift; then
+  echo "The proof reporter must retain the three honest stages and proof-gated Apps selection." >&2
+  exit 1
+fi
 
 swift - "${swift_source_files[@]}" <<'SWIFT'
 import Foundation
@@ -1429,9 +1461,9 @@ if productLoads.count != 1 {
 if let root = sources[rootPath] {
     let requiredRootDeclarations: [(String, String)] = [
         ("LastDBCloudApp", "structLastDBCloudApp:App{varbody:someScene{WindowGroup{LastDBCloudRootView()}}}"),
-        ("LastDBCloudRootView", "structLastDBCloudRootView:View{varbody:someView{ifSelf.proofStageReportingRequested{ProofStageReportingView(.accountShellNotConfigured){AccountTabs(state:.notConfigured,actions:.unavailable)}}else{LiveAccountRootView()}}privatestaticvarproofStageReportingRequested:Bool{#ifDEBUGProcessInfo.processInfo.arguments.contains(\"+\")#elsefalse#endif}}"),
+        ("LastDBCloudRootView", "structLastDBCloudRootView:View{varbody:someView{LiveAccountRootView()}}"),
         ("LiveAccountRootView", "structLiveAccountRootView:View{@StateObjectprivatevaraccount=CloudAccountModel(commerce:.unconfigured())varbody:someView{AccountTabs(state:account.state,actions:account.actions)}}"),
-        ("AccountTabs", "structAccountTabs:View{letstate:CloudCommerceStateletactions:CloudCommerceActionsvarbody:someView{TabView{CloudAccountView(state:state,actions:actions).tabItem{Label(\"+\",systemImage:\"+\")}CompatibleAppsView().tabItem{Label(\"+\",systemImage:\"+\")}}}}")
+        ("AccountTabs", "structAccountTabs:View{privateenumTab:Hashable{casecloudcaseapps}letstate:CloudCommerceStateletactions:CloudCommerceActions@StateprivatevarselectedTab:Tabinit(state:CloudCommerceState,actions:CloudCommerceActions){self.state=stateself.actions=actions_selectedTab=State(initialValue:ProofStageReporter.appsTabRequested?.apps:.cloud)}varbody:someView{TabView(selection:$selectedTab){CloudAccountView(state:state,actions:actions).tabItem{Label(\"+\",systemImage:\"+\")}.tag(Tab.cloud)CompatibleAppsView().tabItem{Label(\"+\",systemImage:\"+\")}.tag(Tab.apps)}}}")
     ]
     for (name, canonical) in requiredRootDeclarations {
         let matches = root.declarations.indices.filter {

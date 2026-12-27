@@ -29,7 +29,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Build, install, launch, and read stage
+      - name: Build, install, launch production root, and retain visible states
         run: scripts/simulator-proof.sh
       - name: Retain selected proof
         if: always()

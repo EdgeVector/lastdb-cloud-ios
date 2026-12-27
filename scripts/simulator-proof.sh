@@ -6,13 +6,16 @@ proof_root="${RUNNER_TEMP:?RUNNER_TEMP is required}/lastdb-cloud-ios-proof"
 derived_data="${RUNNER_TEMP}/lastdb-cloud-ios-derived-data"
 xcodebuild_log="${RUNNER_TEMP}/lastdb-cloud-ios-xcodebuild.log"
 bundle_id="com.edgevector.lastdbcloud"
-expected_stage="account_shell_not_configured"
+expected_account_stage="account_not_connected"
+expected_storekit_stage="storekit_unconfigured"
+expected_catalog_stage="catalog_not_configured"
 device_name="LastDB Cloud CI ${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-0}"
 device_id=""
 summary_started=false
 
 mkdir -p "$proof_root"
-: >"$proof_root/stage.txt"
+: >"$proof_root/cloud-stages.txt"
+: >"$proof_root/catalog-stage.txt"
 
 device_record() {
   xcrun simctl list devices --json | jq -c --arg device_id "$1" \
@@ -195,24 +198,50 @@ xcrun simctl launch "$device_id" "$bundle_id" --proof-stage-reporting
 
 container="$(xcrun simctl get_app_container "$device_id" "$bundle_id" data)"
 preferences="$container/Library/Preferences/$bundle_id.plist"
-actual_stage=""
+reported_stages="[]"
 for _ in {1..30}; do
   if [[ -f "$preferences" ]]; then
-    actual_stage="$(plutil -extract proofStage raw -o - "$preferences" 2>/dev/null || true)"
+    reported_stages="$(plutil -extract proofStages json -o - "$preferences" 2>/dev/null || printf '[]')"
   fi
-  [[ "$actual_stage" == "$expected_stage" ]] && break
+  if jq -e --arg account "$expected_account_stage" --arg storekit "$expected_storekit_stage" \
+    'index($account) != null and index($storekit) != null' <<<"$reported_stages" >/dev/null; then
+    break
+  fi
   sleep 1
 done
 
-printf '%s\n' "$actual_stage" >"$proof_root/stage.txt"
-[[ "$actual_stage" == "$expected_stage" ]]
-xcrun simctl io "$device_id" screenshot "$proof_root/account-shell.png"
+jq -e --arg account "$expected_account_stage" --arg storekit "$expected_storekit_stage" \
+  'index($account) != null and index($storekit) != null' <<<"$reported_stages" >/dev/null
+printf '%s\n%s\n' "$expected_account_stage" "$expected_storekit_stage" \
+  >"$proof_root/cloud-stages.txt"
+xcrun simctl io "$device_id" screenshot "$proof_root/cloud-account-storekit.png"
+
+xcrun simctl terminate "$device_id" "$bundle_id"
+xcrun simctl launch "$device_id" "$bundle_id" \
+  --proof-stage-reporting --proof-selected-tab=apps
+
+for _ in {1..30}; do
+  if [[ -f "$preferences" ]]; then
+    reported_stages="$(plutil -extract proofStages json -o - "$preferences" 2>/dev/null || printf '[]')"
+  fi
+  if jq -e --arg catalog "$expected_catalog_stage" \
+    'index($catalog) != null' <<<"$reported_stages" >/dev/null; then
+    break
+  fi
+  sleep 1
+done
+
+jq -e --arg catalog "$expected_catalog_stage" \
+  'index($catalog) != null' <<<"$reported_stages" >/dev/null
+printf '%s\n' "$expected_catalog_stage" >"$proof_root/catalog-stage.txt"
+xcrun simctl io "$device_id" screenshot "$proof_root/apps-catalog.png"
 
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
   printf '%s\n' \
     '## Simulator proof' \
     '' \
-    '- Built, installed, and launched on a job-owned simulator.' \
-    "- Exact stage after the account shell appeared: \`$actual_stage\`" >>"$GITHUB_STEP_SUMMARY"
+    '- Built, installed, and launched the production root on a job-owned simulator.' \
+    "- Visible Cloud stages: \`$expected_account_stage\`, \`$expected_storekit_stage\`." \
+    "- Visible Apps stage: \`$expected_catalog_stage\`." >>"$GITHUB_STEP_SUMMARY"
   summary_started=true
 fi

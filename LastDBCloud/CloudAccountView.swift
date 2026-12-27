@@ -73,6 +73,8 @@ struct CloudAccountView: View {
                     detail: "Connect this device to a LastDB Cloud account.",
                     systemImage: "person.crop.circle"
                 )
+                .accessibilityIdentifier("cloud.account.not-connected")
+                .reportProofStageOnAppearance(.accountNotConnected)
                 ActionButton(
                     "Connect account",
                     systemImage: "person.badge.plus",
@@ -111,6 +113,8 @@ struct CloudAccountView: View {
                     detail: "No Apple subscription is configured in this version.",
                     systemImage: "cart.badge.questionmark"
                 )
+                .accessibilityIdentifier("cloud.storekit.unconfigured")
+                .reportProofStageOnAppearance(.storeKitUnconfigured)
             case .productNotReturned:
                 StatusRow(
                     title: "Apple product unavailable",
