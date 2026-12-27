@@ -215,7 +215,7 @@ actor CloudAccountClient {
             guard data.count <= Self.maximumReplyBytes else {
                 throw CloudAccountError.malformedReply
             }
-            guard (200..<300).contains(http.statusCode) else {
+            guard http.statusCode == 200 else {
                 throw CloudAccountError.httpStatus(http.statusCode)
             }
             do {
