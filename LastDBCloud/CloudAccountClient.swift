@@ -304,6 +304,13 @@ final class CloudAccountModel: ObservableObject {
         }
     }
 
+    private func clearResolvedPendingNotice(for reason: CloudCheckReason) {
+        guard reason == .appleUpdate else { return }
+        if case .pending = state.apple {
+            state.apple = stableOfferingObservation
+        }
+    }
+
     private var stableOfferingObservation: AppleCommerceObservation {
         lastOffering.map(AppleCommerceObservation.offeringReady) ?? .offeringUnconfigured
     }
@@ -431,6 +438,7 @@ final class CloudAccountModel: ObservableObject {
             state.transactionEvidenceFailures[transactionID] = nil
         case let .accepted(reason):
             clearResolvedRestoreNotice()
+            clearResolvedPendingNotice(for: reason)
             state.reconciliation = .awaitingServer(lastReceived: lastReceived)
             Task {
                 _ = await refresh(reason: reason)

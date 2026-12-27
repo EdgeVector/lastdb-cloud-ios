@@ -951,6 +951,14 @@ requireCanonicalDeclaration(
 requireCanonicalDeclaration(
     path: accountPath,
     kind: "func_decl",
+    name: "clearResolvedPendingNotice(for:)",
+    owner: "CloudAccountModel",
+    canonical: "funcclearResolvedPendingNotice(forreason:CloudCheckReason){guardreason==.appleUpdateelse{return}ifcase.pending=state.apple{state.apple=stableOfferingObservation}}",
+    message: "an accepted transaction update must clear only the pending Apple notice"
+)
+requireCanonicalDeclaration(
+    path: accountPath,
+    kind: "func_decl",
     name: "establishCommerceTarget(epoch:)",
     owner: "CloudAccountModel",
     canonical: "funcestablishCommerceTarget(epoch:UInt64)async{guardcommerce.isConfigured,state.identity.isSignedIn,epoch==identityEpoch,commerceTarget==nil,commerceTargetEstablishmentEpoch!=epochelse{return}commerceTargetEstablishmentEpoch=epochdefer{ifcommerceTargetEstablishmentEpoch==epoch{commerceTargetEstablishmentEpoch=nil}}guardletcontext=awaitcommerce.authenticatedTargetEstablished(identityEpoch:epoch),state.identity.isSignedIn,epoch==identityEpoch,commerceTarget==nilelse{return}commerceTarget=context.targetcommerceTargetGeneration=context.generationstate.identity=.signedIn(accountLabel:context.target.accountDisplayLabel)}",
@@ -1026,9 +1034,9 @@ requireDeclarationOccurrence(
     kind: "func_decl",
     name: "receive(_:)",
     owner: "CloudAccountModel",
-    fragment: "caselet.accepted(reason):clearResolvedRestoreNotice()state.reconciliation=.awaitingServer(lastReceived:lastReceived)",
+    fragment: "caselet.accepted(reason):clearResolvedRestoreNotice()clearResolvedPendingNotice(for:reason)state.reconciliation=.awaitingServer(lastReceived:lastReceived)",
     count: 1,
-    message: "accepted evidence continuation must clear a stale restore continuation notice"
+    message: "accepted evidence continuation must clear only its resolved presentation notices"
 )
 requireDeclarationOccurrence(
     path: accountPath,
