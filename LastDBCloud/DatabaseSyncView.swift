@@ -47,7 +47,7 @@ struct DatabaseSyncView: View {
                 }
             } else {
                 ForEach(state.databases) { database in
-                    databaseSection(database)
+                    databaseSection(database, isPaused: state.nodeRefusal != nil)
                 }
             }
             Section {
@@ -83,10 +83,21 @@ struct DatabaseSyncView: View {
         }
     }
 
-    private func databaseSection(_ database: DatabaseSyncState.Database) -> some View {
+    private func databaseSection(
+        _ database: DatabaseSyncState.Database,
+        isPaused: Bool
+    ) -> some View {
         Section {
-            phaseRow(database)
-            slotRows(database.slot)
+            if isPaused {
+                SyncStatusRow(
+                    title: "Paused by node refusal",
+                    detail: "Current phase, driver, deadline, and retry details are hidden while this node is refused.",
+                    systemImage: "pause.circle"
+                )
+            } else {
+                phaseRow(database)
+                slotRows(database.slot)
+            }
         } header: {
             Text(verbatim: database.displayName)
         } footer: {
@@ -110,11 +121,19 @@ struct DatabaseSyncView: View {
                 systemImage: "checkmark.circle"
             )
         case .retry:
-            SyncStatusRow(
-                title: "Waiting to retry",
-                detail: retryDetail(database.slot.retry),
-                systemImage: "clock.arrow.circlepath"
-            )
+            if let retry = database.slot.retry {
+                SyncStatusRow(
+                    title: "Waiting to retry",
+                    detail: retryDetail(retry),
+                    systemImage: "clock.arrow.circlepath"
+                )
+            } else {
+                SyncStatusRow(
+                    title: "Retry status unreported",
+                    detail: "The adapter reported a retry phase without a retry schedule.",
+                    systemImage: "questionmark.circle"
+                )
+            }
         case let .error(failure):
             SyncStatusRow(
                 title: "Sync needs attention",
@@ -161,10 +180,7 @@ struct DatabaseSyncView: View {
         }
     }
 
-    private func retryDetail(_ retry: DatabaseSyncState.Retry?) -> String {
-        guard let retry else {
-            return "This database has its own retry slot."
-        }
+    private func retryDetail(_ retry: DatabaseSyncState.Retry) -> String {
         return "Attempt \(retry.attempt) is scheduled for \(retry.nextAttemptAt.formatted(date: .omitted, time: .standard))."
     }
 
