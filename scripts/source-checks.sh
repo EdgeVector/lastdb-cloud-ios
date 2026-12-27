@@ -943,6 +943,14 @@ requireCanonicalDeclaration(
 requireCanonicalDeclaration(
     path: accountPath,
     kind: "func_decl",
+    name: "clearResolvedRestoreNotice()",
+    owner: "CloudAccountModel",
+    canonical: "funcclearResolvedRestoreNotice(){switchstate.apple{case.restoreEvidencePending,.restoreAcceptedAwaitingUsable:state.apple=stableOfferingObservationdefault:return}}",
+    message: "successful evidence continuation must clear only its stale restore notices"
+)
+requireCanonicalDeclaration(
+    path: accountPath,
+    kind: "func_decl",
     name: "establishCommerceTarget(epoch:)",
     owner: "CloudAccountModel",
     canonical: "funcestablishCommerceTarget(epoch:UInt64)async{guardcommerce.isConfigured,state.identity.isSignedIn,epoch==identityEpoch,commerceTarget==nil,commerceTargetEstablishmentEpoch!=epochelse{return}commerceTargetEstablishmentEpoch=epochdefer{ifcommerceTargetEstablishmentEpoch==epoch{commerceTargetEstablishmentEpoch=nil}}guardletcontext=awaitcommerce.authenticatedTargetEstablished(identityEpoch:epoch),state.identity.isSignedIn,epoch==identityEpoch,commerceTarget==nilelse{return}commerceTarget=context.targetcommerceTargetGeneration=context.generationstate.identity=.signedIn(accountLabel:context.target.accountDisplayLabel)}",
@@ -1003,6 +1011,24 @@ requireDeclarationOccurrence(
     fragment: "caselet.retryEvidenceAvailabilityChanged(available):setRetryEvidenceAvailability(available)",
     count: 1,
     message: "commerce retry availability updates must flow into the observable account model"
+)
+requireDeclarationOccurrence(
+    path: accountPath,
+    kind: "func_decl",
+    name: "receive(_:)",
+    owner: "CloudAccountModel",
+    fragment: "case.reconciled:clearResolvedRestoreNotice()Task{_=awaitrefresh(reason:.manualRetry)}",
+    count: 1,
+    message: "reconciled evidence retry must clear a stale restore continuation notice"
+)
+requireDeclarationOccurrence(
+    path: accountPath,
+    kind: "func_decl",
+    name: "receive(_:)",
+    owner: "CloudAccountModel",
+    fragment: "caselet.accepted(reason):clearResolvedRestoreNotice()state.reconciliation=.awaitingServer(lastReceived:lastReceived)",
+    count: 1,
+    message: "accepted evidence continuation must clear a stale restore continuation notice"
 )
 requireDeclarationOccurrence(
     path: accountPath,

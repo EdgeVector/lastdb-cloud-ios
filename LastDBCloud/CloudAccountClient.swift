@@ -295,6 +295,15 @@ final class CloudAccountModel: ObservableObject {
         state.apple = stableOfferingObservation
     }
 
+    private func clearResolvedRestoreNotice() {
+        switch state.apple {
+        case .restoreEvidencePending, .restoreAcceptedAwaitingUsable:
+            state.apple = stableOfferingObservation
+        default:
+            return
+        }
+    }
+
     private var stableOfferingObservation: AppleCommerceObservation {
         lastOffering.map(AppleCommerceObservation.offeringReady) ?? .offeringUnconfigured
     }
@@ -371,7 +380,10 @@ final class CloudAccountModel: ObservableObject {
                 } else {
                     recordRefreshFailure(failure)
                 }
-            case .nothingFound, .reconciled:
+            case .nothingFound:
+                Task { _ = await refresh(reason: .manualRetry) }
+            case .reconciled:
+                clearResolvedRestoreNotice()
                 Task { _ = await refresh(reason: .manualRetry) }
             case .verificationFailed:
                 state.reconciliation = .failed(kind: .verification)
@@ -418,7 +430,7 @@ final class CloudAccountModel: ObservableObject {
         case let .stableEvidenceResolved(transactionID):
             state.transactionEvidenceFailures[transactionID] = nil
         case let .accepted(reason):
-            restoreStableOffering()
+            clearResolvedRestoreNotice()
             state.reconciliation = .awaitingServer(lastReceived: lastReceived)
             Task {
                 _ = await refresh(reason: reason)
