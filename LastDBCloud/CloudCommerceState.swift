@@ -49,7 +49,6 @@ enum AppleCommerceObservation: Equatable {
     case offeringUnavailable
     case subscribing(AppleOffering)
     case pending
-    case verifiedUnfinishedAwaitingCloud
     case verificationFailed
     case cancelled(returningTo: AppleCommerceStableObservation)
     case restoring
@@ -107,6 +106,8 @@ struct CloudPaymentStatusObservation: Equatable {
     let receivedAt: Date
 }
 
+/// Field-only mirror of the canonical `PaymentStatusResponse` at
+/// https://github.com/EdgeVector/lastdb/blob/0b6b5c743341c88cb97c1d29b74c585ba4055119/contracts/lastdb_cloud_api/src/auth.rs#L253-L279
 struct CloudPaymentStatusResponse: Equatable {
     let accountID: String
     let configured: Bool
@@ -115,8 +116,8 @@ struct CloudPaymentStatusResponse: Equatable {
     let canManage: Bool
     let reviewRequired: Bool
     let paymentFailed: Bool
-    let billingAfterMilliseconds: Int64?
-    let freeUntilMilliseconds: Int64?
+    let billingAfterMilliseconds: UInt64
+    let freeUntilMilliseconds: UInt64
 }
 
 struct CloudCommerceActions {
