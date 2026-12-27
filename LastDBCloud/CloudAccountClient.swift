@@ -5,6 +5,8 @@ import Security
 
 @MainActor
 final class CloudAccountModel: ObservableObject {
+    private static let maximumRefreshDrainCount = 3
+
     @Published private(set) var state = CloudCommerceState.notConfigured
 
     private let client: CloudAccountClient
@@ -23,6 +25,7 @@ final class CloudAccountModel: ObservableObject {
     private var retryEvidenceAvailable = false
     private var refreshInFlight = false
     private var queuedRefreshReason: CloudCheckReason?
+    private var refreshWaiters: [CheckedContinuation<Void, Never>] = []
     private var userOperationInFlight = false
     private var userOperationTask: Task<Void, Never>?
     private var userOperationToken: UUID?
@@ -479,10 +482,8 @@ final class CloudAccountModel: ObservableObject {
                 return
             }
             identityEpoch &+= 1
-            let establishedEpoch = identityEpoch
             state.identity = .signedIn(accountLabel: nil)
             _ = await refresh(reason: .foreground)
-            await establishCommerceTarget(epoch: establishedEpoch)
         } catch {
             guard epoch == identityEpoch else { return }
             state.identity = .connectionFailed(.unknown)
@@ -505,7 +506,6 @@ final class CloudAccountModel: ObservableObject {
             guard epoch == identityEpoch else { return }
             state.identity = .signedIn(accountLabel: nil)
             _ = await refresh(reason: .connect)
-            await establishCommerceTarget(epoch: epoch)
         } catch let error as CloudAccountError {
             guard epoch == identityEpoch else { return }
             state.identity = .connectionFailed(error.checkFailure)
@@ -546,23 +546,45 @@ final class CloudAccountModel: ObservableObject {
         guard state.identity.isSignedIn else { return false }
         if refreshInFlight {
             queuedRefreshReason = reason
-            while refreshInFlight {
-                try? await Task.sleep(nanoseconds: 10_000_000)
+            await withCheckedContinuation { continuation in
+                refreshWaiters.append(continuation)
             }
-            await establishCommerceTarget(epoch: identityEpoch)
             return currentAuthorization != nil
         }
         refreshInFlight = true
-        defer { refreshInFlight = false }
+        defer { finishRefreshLifecycle() }
+        let refreshEpoch = identityEpoch
         var nextReason: CloudCheckReason? = reason
         var latestSucceeded = false
-        while let currentReason = nextReason {
+        var remainingDrainCount = Self.maximumRefreshDrainCount
+        while remainingDrainCount > 0, let currentReason = nextReason {
+            remainingDrainCount -= 1
             queuedRefreshReason = nil
             latestSucceeded = await performRefresh(reason: currentReason)
+            guard refreshEpoch == identityEpoch, state.identity.isSignedIn else {
+                break
+            }
+            await establishCommerceTarget(epoch: refreshEpoch)
+            guard refreshEpoch == identityEpoch, state.identity.isSignedIn else {
+                break
+            }
             nextReason = queuedRefreshReason
         }
-        await establishCommerceTarget(epoch: identityEpoch)
-        return latestSucceeded
+        return nextReason == nil && latestSucceeded
+    }
+
+    private func finishRefreshLifecycle() {
+        refreshInFlight = false
+        if let reason = queuedRefreshReason {
+            queuedRefreshReason = nil
+            Task { _ = await refresh(reason: reason) }
+            return
+        }
+        let waiters = refreshWaiters
+        refreshWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume()
+        }
     }
 
     private func performRefresh(reason: CloudCheckReason) async -> Bool {

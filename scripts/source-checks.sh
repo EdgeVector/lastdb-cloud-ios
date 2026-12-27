@@ -969,8 +969,16 @@ requireCanonicalDeclaration(
     kind: "func_decl",
     name: "refresh(reason:)",
     owner: "CloudAccountModel",
-    canonical: "funcrefresh(reason:CloudCheckReason)async->Bool{guardstate.identity.isSignedInelse{returnfalse}ifrefreshInFlight{queuedRefreshReason=reasonwhilerefreshInFlight{try?awaitTask.sleep(nanoseconds:10_000_000)}awaitestablishCommerceTarget(epoch:identityEpoch)returncurrentAuthorization!=nil}refreshInFlight=truedefer{refreshInFlight=false}varnextReason:CloudCheckReason?=reasonvarlatestSucceeded=falsewhileletcurrentReason=nextReason{queuedRefreshReason=nillatestSucceeded=awaitperformRefresh(reason:currentReason)nextReason=queuedRefreshReason}awaitestablishCommerceTarget(epoch:identityEpoch)returnlatestSucceeded}",
-    message: "every signed-in payment refresh path must retry live commerce target establishment"
+    canonical: "funcrefresh(reason:CloudCheckReason)async->Bool{guardstate.identity.isSignedInelse{returnfalse}ifrefreshInFlight{queuedRefreshReason=reasonawaitwithCheckedContinuation{continuationinrefreshWaiters.append(continuation)}returncurrentAuthorization!=nil}refreshInFlight=truedefer{finishRefreshLifecycle()}letrefreshEpoch=identityEpochvarnextReason:CloudCheckReason?=reasonvarlatestSucceeded=falsevarremainingDrainCount=Self.maximumRefreshDrainCountwhileremainingDrainCount>0,letcurrentReason=nextReason{remainingDrainCount-=1queuedRefreshReason=nillatestSucceeded=awaitperformRefresh(reason:currentReason)guardrefreshEpoch==identityEpoch,state.identity.isSignedInelse{break}awaitestablishCommerceTarget(epoch:refreshEpoch)guardrefreshEpoch==identityEpoch,state.identity.isSignedInelse{break}nextReason=queuedRefreshReason}returnnextReason==nil&&latestSucceeded}",
+    message: "payment refresh and target scanning must share the bounded, epoch-correct drain"
+)
+requireCanonicalDeclaration(
+    path: accountPath,
+    kind: "func_decl",
+    name: "finishRefreshLifecycle()",
+    owner: "CloudAccountModel",
+    canonical: "funcfinishRefreshLifecycle(){refreshInFlight=falseifletreason=queuedRefreshReason{queuedRefreshReason=nilTask{_=awaitrefresh(reason:reason)}return}letwaiters=refreshWaitersrefreshWaiters.removeAll()forwaiterinwaiters{waiter.resume()}}",
+    message: "a capped refresh drain must hand off queued work before releasing waiters"
 )
 requireCanonicalDeclaration(
     path: accountViewPath,
@@ -993,6 +1001,22 @@ guard let accountSource = sources[accountPath] else {
     fatalError("missing Cloud account source")
 }
 let accountCompact = compact(accountSource.tokens[...])
+if occurrenceCount(
+    of: "privatestaticletmaximumRefreshDrainCount=3",
+    in: accountCompact
+) != 1 || occurrenceCount(
+    of: "awaitestablishCommerceTarget(",
+    in: accountCompact
+) != 1 || occurrenceCount(
+    of: "whilerefreshInFlight",
+    in: accountCompact
+) != 0 {
+    failures.append(Failure(
+        path: accountPath,
+        token: accountSource.tokens.first!,
+        message: "target establishment must remain inside the capped non-polling refresh drain"
+    ))
+}
 requireDeclarationOccurrence(
     path: accountPath,
     kind: "func_decl",
