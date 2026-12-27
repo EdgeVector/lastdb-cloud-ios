@@ -126,15 +126,15 @@ struct CloudPaymentStatusResponse: Equatable, Decodable {
         canCheckout = try values.decode(Bool.self, forKey: .canCheckout)
         canManage = try values.decode(Bool.self, forKey: .canManage)
         reviewRequired = try values.decode(Bool.self, forKey: .reviewRequired)
-        paymentFailed = try values.decodeIfPresent(Bool.self, forKey: .paymentFailed) ?? false
-        billingAfterMilliseconds = try values.decodeIfPresent(
-            UInt64.self,
-            forKey: .billingAfterMilliseconds
-        ) ?? 0
-        freeUntilMilliseconds = try values.decodeIfPresent(
-            UInt64.self,
-            forKey: .freeUntilMilliseconds
-        ) ?? 0
+        paymentFailed = try values.contains(.paymentFailed)
+            ? values.decode(Bool.self, forKey: .paymentFailed)
+            : false
+        billingAfterMilliseconds = try values.contains(.billingAfterMilliseconds)
+            ? values.decode(UInt64.self, forKey: .billingAfterMilliseconds)
+            : 0
+        freeUntilMilliseconds = try values.contains(.freeUntilMilliseconds)
+            ? values.decode(UInt64.self, forKey: .freeUntilMilliseconds)
+            : 0
     }
 }
 
