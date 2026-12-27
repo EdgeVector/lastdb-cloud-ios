@@ -959,6 +959,14 @@ requireCanonicalDeclaration(
 requireCanonicalDeclaration(
     path: accountPath,
     kind: "func_decl",
+    name: "clearResolvedStableEvidenceFailure(transactionID:)",
+    owner: "CloudAccountModel",
+    canonical: "funcclearResolvedStableEvidenceFailure(transactionID:UInt64){letresolvedFailure=state.transactionEvidenceFailures.removeValue(forKey:transactionID)guardresolvedFailure==.verification,case.verificationFailed=state.apple,!state.transactionEvidenceFailures.values.contains(.verification)else{return}state.apple=stableOfferingObservation}",
+    message: "resolved evidence must clear only its matching Apple verification notice after sibling failures resolve"
+)
+requireCanonicalDeclaration(
+    path: accountPath,
+    kind: "func_decl",
     name: "establishCommerceTarget(epoch:)",
     owner: "CloudAccountModel",
     canonical: "funcestablishCommerceTarget(epoch:UInt64)async{guardcommerce.isConfigured,state.identity.isSignedIn,epoch==identityEpoch,commerceTarget==nil,commerceTargetEstablishmentEpoch!=epochelse{return}commerceTargetEstablishmentEpoch=epochdefer{ifcommerceTargetEstablishmentEpoch==epoch{commerceTargetEstablishmentEpoch=nil}}guardletcontext=awaitcommerce.authenticatedTargetEstablished(identityEpoch:epoch),state.identity.isSignedIn,epoch==identityEpoch,commerceTarget==nilelse{return}commerceTarget=context.targetcommerceTargetGeneration=context.generationstate.identity=.signedIn(accountLabel:context.target.accountDisplayLabel)}",
@@ -1061,6 +1069,15 @@ requireDeclarationOccurrence(
     fragment: "caselet.accepted(reason):clearResolvedRestoreNotice()clearResolvedPendingNotice(for:reason)state.reconciliation=.awaitingServer(lastReceived:lastReceived)",
     count: 1,
     message: "accepted evidence continuation must clear only its resolved presentation notices"
+)
+requireDeclarationOccurrence(
+    path: accountPath,
+    kind: "func_decl",
+    name: "receive(_:)",
+    owner: "CloudAccountModel",
+    fragment: "caselet.stableEvidenceResolved(transactionID):clearResolvedStableEvidenceFailure(transactionID:transactionID)",
+    count: 1,
+    message: "stable evidence resolution must use the transaction-specific notice transition"
 )
 requireDeclarationOccurrence(
     path: accountPath,

@@ -438,7 +438,7 @@ final class CloudAccountModel: ObservableObject {
                 loseIdentity(.authentication)
             }
         case let .stableEvidenceResolved(transactionID):
-            state.transactionEvidenceFailures[transactionID] = nil
+            clearResolvedStableEvidenceFailure(transactionID: transactionID)
         case let .accepted(reason):
             clearResolvedRestoreNotice()
             clearResolvedPendingNotice(for: reason)
@@ -471,6 +471,18 @@ final class CloudAccountModel: ObservableObject {
     ) {
         state.transactionEvidenceFailures[transactionID] = failure
         recordRefreshFailure(failure)
+    }
+
+    private func clearResolvedStableEvidenceFailure(transactionID: UInt64) {
+        let resolvedFailure = state.transactionEvidenceFailures.removeValue(
+            forKey: transactionID
+        )
+        guard resolvedFailure == .verification,
+              case .verificationFailed = state.apple,
+              !state.transactionEvidenceFailures.values.contains(.verification) else {
+            return
+        }
+        state.apple = stableOfferingObservation
     }
 
     private func restoreSavedConnection(epoch: UInt64) async {
