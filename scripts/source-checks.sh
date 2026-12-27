@@ -134,6 +134,12 @@ require_simulator_proof_fragment \
 require_simulator_proof_fragment \
   $'printf \'%s\\n\' "$expected_catalog_stage" >"$proof_root/catalog-stage.txt"\nxcrun simctl io "$device_id" screenshot "$proof_root/apps-catalog.png"' \
   "the visible catalog proof artifact contract changed"
+require_simulator_proof_fragment \
+  $'xcrun simctl terminate "$device_id" "$bundle_id"\nxcrun simctl launch "$device_id" "$bundle_id" \\\n  --proof-stage-reporting --proof-selected-tab=sync' \
+  "the production Sync tab proof launch contract changed"
+require_simulator_proof_fragment \
+  $'printf \'%s\\n\' "$expected_sync_stage" >"$proof_root/sync-stage.txt"\nxcrun simctl io "$device_id" screenshot "$proof_root/direct-sync-unconfigured.png"' \
+  "the visible Direct Sync proof artifact contract changed"
 
 for visible_proof_fragment in \
   '.accessibilityIdentifier("cloud.account.not-connected")' \
@@ -153,11 +159,25 @@ for visible_proof_fragment in \
     exit 1
   fi
 done
+for visible_proof_fragment in \
+  '.accessibilityIdentifier("cloud.direct-sync.unconfigured")' \
+  '.reportProofStageOnAppearance(.directSyncUnconfigured)' \
+  'No approved status adapter is connected in this production app.' \
+  'No database or service was contacted to produce this state.'; do
+  if ! grep -Fq -- "$visible_proof_fragment" LastDBCloud/DatabaseSyncView.swift; then
+    echo "The production Sync view lost its honest unconfigured proof state." >&2
+    exit 1
+  fi
+done
 if [[ "$(grep -Ec -- 'case (accountNotConnected|storeKitUnconfigured|catalogNotConfigured) = ' \
   LastDBCloud/ProofStageReporter.swift)" -ne 3 ]] \
+  || [[ "$(grep -Ec -- 'case directSyncUnconfigured = ' \
+    LastDBCloud/ProofStageReporter.swift)" -ne 1 ]] \
   || ! grep -Fq -- 'arguments.contains(launchArgument) && arguments.contains(appsTabArgument)' \
+    LastDBCloud/ProofStageReporter.swift \
+  || ! grep -Fq -- 'arguments.contains(launchArgument) && arguments.contains(syncTabArgument)' \
     LastDBCloud/ProofStageReporter.swift; then
-  echo "The proof reporter must retain the three honest stages and proof-gated Apps selection." >&2
+  echo "The proof reporter must retain the honest stages and proof-gated tab selection." >&2
   exit 1
 fi
 
@@ -1462,8 +1482,8 @@ if let root = sources[rootPath] {
     let requiredRootDeclarations: [(String, String)] = [
         ("LastDBCloudApp", "structLastDBCloudApp:App{varbody:someScene{WindowGroup{LastDBCloudRootView()}}}"),
         ("LastDBCloudRootView", "structLastDBCloudRootView:View{varbody:someView{LiveAccountRootView()}}"),
-        ("LiveAccountRootView", "structLiveAccountRootView:View{@StateObjectprivatevaraccount=CloudAccountModel(commerce:.unconfigured())varbody:someView{AccountTabs(state:account.state,actions:account.actions)}}"),
-        ("AccountTabs", "structAccountTabs:View{privateenumTab:Hashable{casecloudcaseapps}letstate:CloudCommerceStateletactions:CloudCommerceActions@StateprivatevarselectedTab:Tabinit(state:CloudCommerceState,actions:CloudCommerceActions){self.state=stateself.actions=actions_selectedTab=State(initialValue:ProofStageReporter.appsTabRequested?.apps:.cloud)}varbody:someView{TabView(selection:$selectedTab){CloudAccountView(state:state,actions:actions).tabItem{Label(\"+\",systemImage:\"+\")}.tag(Tab.cloud)CompatibleAppsView().tabItem{Label(\"+\",systemImage:\"+\")}.tag(Tab.apps)}}}")
+        ("LiveAccountRootView", "structLiveAccountRootView:View{@StateObjectprivatevaraccount=CloudAccountModel(commerce:.unconfigured())varbody:someView{AccountTabs(state:account.state,actions:account.actions,databaseSync:.unconfigured)}}"),
+        ("AccountTabs", "structAccountTabs:View{privateenumTab:Hashable{casecloudcasesynccaseapps}letstate:CloudCommerceStateletactions:CloudCommerceActionsletdatabaseSync:DatabaseSyncState@StateprivatevarselectedTab:Tabinit(state:CloudCommerceState,actions:CloudCommerceActions,databaseSync:DatabaseSyncState){self.state=stateself.actions=actionsself.databaseSync=databaseSync_selectedTab=State(initialValue:ProofStageReporter.syncTabRequested?.sync:(ProofStageReporter.appsTabRequested?.apps:.cloud))}varbody:someView{TabView(selection:$selectedTab){CloudAccountView(state:state,actions:actions).tabItem{Label(\"+\",systemImage:\"+\")}.tag(Tab.cloud)DatabaseSyncView(state:databaseSync).tabItem{Label(\"+\",systemImage:\"+\")}.tag(Tab.sync)CompatibleAppsView().tabItem{Label(\"+\",systemImage:\"+\")}.tag(Tab.apps)}}}")
     ]
     for (name, canonical) in requiredRootDeclarations {
         let matches = root.declarations.indices.filter {
@@ -1514,7 +1534,7 @@ if let root = sources[rootPath] {
     let rootBody = liveRoot.map {
         compact(tokens(in: root.declarations[$0].range, from: root.tokens))
     } ?? ""
-    let canonicalRoot = "structLiveAccountRootView:View{@StateObjectprivatevaraccount=CloudAccountModel(commerce:.unconfigured())varbody:someView{AccountTabs(state:account.state,actions:account.actions)}}"
+    let canonicalRoot = "structLiveAccountRootView:View{@StateObjectprivatevaraccount=CloudAccountModel(commerce:.unconfigured())varbody:someView{AccountTabs(state:account.state,actions:account.actions,databaseSync:.unconfigured)}}"
     if liveRoots.count != 1 || accountDeclarations.count != 1
         || bodyDeclarations.count != 1 || rootBody != canonicalRoot {
         failures.append(Failure(
@@ -1552,6 +1572,8 @@ LastDBCloud/CloudCommerceState.swift
 LastDBCloud/CompatibleAppCatalog.swift
 LastDBCloud/CompatibleAppHandoff.swift
 LastDBCloud/CompatibleAppsView.swift
+LastDBCloud/DatabaseSyncState.swift
+LastDBCloud/DatabaseSyncView.swift
 LastDBCloud/LastDBCloudApp.swift
 LastDBCloud/PrivacyInfo.xcprivacy
 LastDBCloud/ProofStageReporter.swift
