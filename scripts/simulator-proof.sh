@@ -57,38 +57,39 @@ cleanup() {
             printf 'Failed to shut down simulator %s (status %s).\n' "$device_id" "$shutdown_status" >&2
             cleanup_status=1
           fi
-          if ! current_device="$(device_record "$device_id" 2>/dev/null)" \
-            || [[ "$current_device" == null ]] \
-            || [[ "$(jq -r '.name // empty' <<<"$current_device")" != "$device_name" ]] \
-            || [[ "$(jq -r '.state // empty' <<<"$current_device")" != "Shutdown" ]]; then
-            printf 'Failed to verify shutdown of job-owned simulator %s (shutdown status %s).\n' \
-              "$device_id" "$shutdown_status" >&2
-            cleanup_status=1
-          fi
-        fi
-
-        xcrun simctl delete "$device_id" >/dev/null 2>&1
-        delete_status=$?
-        if [[ $delete_status -ne 0 ]]; then
-          printf 'Failed to delete simulator %s (status %s).\n' "$device_id" "$delete_status" >&2
-          cleanup_status=1
         fi
 
         if ! current_device="$(device_record "$device_id" 2>/dev/null)" \
-          || [[ "$current_device" != null ]]; then
-          printf 'Failed to verify simulator deletion for %s (delete status %s).\n' \
-            "$device_id" "$delete_status" >&2
+          || [[ "$current_device" == null ]] \
+          || [[ "$(jq -r '.name // empty' <<<"$current_device")" != "$device_name" ]] \
+          || [[ "$(jq -r '.state // empty' <<<"$current_device")" != "Shutdown" ]]; then
+          printf 'Failed to verify shutdown of job-owned simulator %s (shutdown status %s).\n' \
+            "$device_id" "$shutdown_status" >&2
           cleanup_status=1
-        elif [[ $cleanup_status -eq 0 ]]; then
-          if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
-            if [[ "$summary_started" == true ]]; then
-              printf '\n- Cleanup verified: the job-owned simulator was shut down and removed.\n' >>"$GITHUB_STEP_SUMMARY"
-            else
-              printf '## Simulator proof cleanup\n\n- Cleanup verified: the job-owned simulator was shut down and removed.\n' \
-                >>"$GITHUB_STEP_SUMMARY"
-            fi
+        else
+          xcrun simctl delete "$device_id" >/dev/null 2>&1
+          delete_status=$?
+          if [[ $delete_status -ne 0 ]]; then
+            printf 'Failed to delete simulator %s (status %s).\n' "$device_id" "$delete_status" >&2
+            cleanup_status=1
           fi
-          printf 'Verified removal of job-owned simulator %s.\n' "$device_id"
+
+          if ! current_device="$(device_record "$device_id" 2>/dev/null)" \
+            || [[ "$current_device" != null ]]; then
+            printf 'Failed to verify simulator deletion for %s (delete status %s).\n' \
+              "$device_id" "$delete_status" >&2
+            cleanup_status=1
+          elif [[ $cleanup_status -eq 0 ]]; then
+            if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+              if [[ "$summary_started" == true ]]; then
+                printf '\n- Cleanup verified: the job-owned simulator was shut down and removed.\n' >>"$GITHUB_STEP_SUMMARY"
+              else
+                printf '## Simulator proof cleanup\n\n- Cleanup verified: the job-owned simulator was shut down and removed.\n' \
+                  >>"$GITHUB_STEP_SUMMARY"
+              fi
+            fi
+            printf 'Verified removal of job-owned simulator %s.\n' "$device_id"
+          fi
         fi
       fi
     fi
