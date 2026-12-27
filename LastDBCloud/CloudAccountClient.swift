@@ -34,7 +34,7 @@ final class CloudAccountModel: ObservableObject {
 
     init(
         client: CloudAccountClient = CloudAccountClient(),
-        commerce: StoreKitCommerceClient = .unconfigured()
+        commerce: StoreKitCommerceClient
     ) {
         self.client = client
         self.commerce = commerce
