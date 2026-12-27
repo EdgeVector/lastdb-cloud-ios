@@ -240,7 +240,7 @@ struct CloudAccountView: View {
             systemImage: "cloud"
         )
         LabeledContent("Account ID") {
-            Text(response.accountID.isEmpty ? "Not supplied" : "Returned (hidden)")
+            Text(verbatim: response.accountID.isEmpty ? "Not supplied" : "Returned (hidden)")
         }
         LabeledContent("Configured", value: yesNo(response.configured))
         LabeledContent("Status") {
@@ -263,7 +263,7 @@ struct CloudAccountView: View {
         }
     }
 
-    private func yesNo(_ value: Bool) -> LocalizedStringKey {
+    private func yesNo(_ value: Bool) -> String {
         value ? "Yes" : "No"
     }
 
