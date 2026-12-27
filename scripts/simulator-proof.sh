@@ -9,6 +9,7 @@ bundle_id="com.edgevector.lastdbcloud"
 expected_account_stage="account_not_connected"
 expected_storekit_stage="storekit_unconfigured"
 expected_catalog_stage="catalog_not_configured"
+expected_sync_stage="direct_sync_unconfigured"
 device_name="LastDB Cloud CI ${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-0}"
 device_id=""
 summary_started=false
@@ -16,6 +17,7 @@ summary_started=false
 mkdir -p "$proof_root"
 : >"$proof_root/cloud-stages.txt"
 : >"$proof_root/catalog-stage.txt"
+: >"$proof_root/sync-stage.txt"
 
 device_record() {
   xcrun simctl list devices --json | jq -c --arg device_id "$1" \
@@ -236,12 +238,34 @@ jq -e --arg catalog "$expected_catalog_stage" \
 printf '%s\n' "$expected_catalog_stage" >"$proof_root/catalog-stage.txt"
 xcrun simctl io "$device_id" screenshot "$proof_root/apps-catalog.png"
 
+xcrun simctl terminate "$device_id" "$bundle_id"
+xcrun simctl launch "$device_id" "$bundle_id" \
+  --proof-stage-reporting --proof-selected-tab=sync
+
+for _ in {1..30}; do
+  if [[ -f "$preferences" ]]; then
+    reported_stages="$(plutil -extract proofStages json -o - "$preferences" 2>/dev/null || printf '[]')"
+  fi
+  if jq -e --arg sync "$expected_sync_stage" \
+    'index($sync) != null' <<<"$reported_stages" >/dev/null; then
+    break
+  fi
+  sleep 1
+done
+
+jq -e --arg sync "$expected_sync_stage" \
+  'index($sync) != null' <<<"$reported_stages" >/dev/null
+printf '%s\n' "$expected_sync_stage" >"$proof_root/sync-stage.txt"
+xcrun simctl io "$device_id" screenshot "$proof_root/direct-sync-unconfigured.png"
+
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
   printf '%s\n' \
     '## Simulator proof' \
     '' \
     '- Built, installed, and launched the production root on a job-owned simulator.' \
     "- Visible Cloud stages: \`$expected_account_stage\`, \`$expected_storekit_stage\`." \
-    "- Visible Apps stage: \`$expected_catalog_stage\`." >>"$GITHUB_STEP_SUMMARY"
+    "- Visible Apps stage: \`$expected_catalog_stage\`." \
+    "- Visible Direct Sync stage: \`$expected_sync_stage\`; no status adapter or service was used." \
+    >>"$GITHUB_STEP_SUMMARY"
   summary_started=true
 fi

@@ -22,25 +22,38 @@ private struct LiveAccountRootView: View {
     )
 
     var body: some View {
-        AccountTabs(state: account.state, actions: account.actions)
+        AccountTabs(
+            state: account.state,
+            actions: account.actions,
+            databaseSync: .unconfigured
+        )
     }
 }
 
 private struct AccountTabs: View {
     private enum Tab: Hashable {
         case cloud
+        case sync
         case apps
     }
 
     let state: CloudCommerceState
     let actions: CloudCommerceActions
+    let databaseSync: DatabaseSyncState
     @State private var selectedTab: Tab
 
-    init(state: CloudCommerceState, actions: CloudCommerceActions) {
+    init(
+        state: CloudCommerceState,
+        actions: CloudCommerceActions,
+        databaseSync: DatabaseSyncState
+    ) {
         self.state = state
         self.actions = actions
+        self.databaseSync = databaseSync
         _selectedTab = State(
-            initialValue: ProofStageReporter.appsTabRequested ? .apps : .cloud
+            initialValue: ProofStageReporter.syncTabRequested
+                ? .sync
+                : (ProofStageReporter.appsTabRequested ? .apps : .cloud)
         )
     }
 
@@ -49,6 +62,9 @@ private struct AccountTabs: View {
             CloudAccountView(state: state, actions: actions)
                 .tabItem { Label("Cloud", systemImage: "cloud") }
                 .tag(Tab.cloud)
+            DatabaseSyncView(state: databaseSync)
+                .tabItem { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }
+                .tag(Tab.sync)
             CompatibleAppsView()
                 .tabItem { Label("Apps", systemImage: "square.grid.2x2") }
                 .tag(Tab.apps)
