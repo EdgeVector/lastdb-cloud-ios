@@ -12,6 +12,9 @@ struct CompatibleAppActions {
 }
 
 struct CompatibleAppsView: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var catalogEvaluatedAt = Date.now
+
     let state: CompatibleAppCatalogState
     let policy: CompatibleAppPolicy
     let actions: CompatibleAppActions
@@ -32,6 +35,14 @@ struct CompatibleAppsView: View {
                 content
             }
             .navigationTitle("Compatible apps")
+        }
+        .task(id: catalogExpiry) {
+            await expireCatalogAtDeadline()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                catalogEvaluatedAt = .now
+            }
         }
     }
 
@@ -67,7 +78,11 @@ struct CompatibleAppsView: View {
                 systemImage: "exclamationmark.shield"
             )
         case let .verified(snapshot):
-            verifiedCatalog(snapshot)
+            if catalogIsFresh(snapshot, at: catalogEvaluatedAt) {
+                verifiedCatalog(snapshot)
+            } else {
+                expiredCatalog(snapshot)
+            }
         }
     }
 
@@ -83,7 +98,7 @@ struct CompatibleAppsView: View {
             }
         } else {
             ForEach(snapshot.apps) { app in
-                appSection(app)
+                appSection(app, snapshot: snapshot)
             }
         }
         Section {
@@ -96,8 +111,21 @@ struct CompatibleAppsView: View {
         }
     }
 
+    private func expiredCatalog(_ snapshot: CompatibleAppCatalogSnapshot) -> some View {
+        Section {
+            CatalogStatusRow(
+                title: "Catalog expired",
+                detail: "This signed catalog is no longer current. No app or link is available.",
+                systemImage: "clock.badge.exclamationmark"
+            )
+            Text("The catalog expired at \(snapshot.expiresAt.formatted(date: .abbreviated, time: .shortened)).")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
+
     @ViewBuilder
-    private func appSection(_ app: CompatibleApp) -> some View {
+    private func appSection(_ app: CompatibleApp, snapshot: CompatibleAppCatalogSnapshot) -> some View {
         let support = policy.support(for: app)
         Section {
             switch support {
@@ -110,7 +138,15 @@ struct CompatibleAppsView: View {
                 CatalogActionButton(
                     "Continue with Devices",
                     systemImage: "iphone.gen3",
-                    action: actions.extendUsingDevices.map { action in { action(app.id) } }
+                    action: actions.extendUsingDevices.map { action in
+                        {
+                            guard catalogIsFresh(snapshot) else {
+                                catalogEvaluatedAt = .now
+                                return
+                            }
+                            action(app.id)
+                        }
+                    }
                 )
                 .accessibilityHint("Continues with the Devices App extend flow for this app.")
             case .nativeOnly:
@@ -138,7 +174,15 @@ struct CompatibleAppsView: View {
                     CatalogActionButton(
                         nativeActionTitle(link.platform),
                         systemImage: link.platform == "ios" ? "apple.logo" : "arrow.up.forward.app",
-                        action: actions.openSignedNativeApp.map { action in { action(link.url) } }
+                        action: actions.openSignedNativeApp.map { action in
+                            {
+                                guard catalogIsFresh(snapshot) else {
+                                    catalogEvaluatedAt = .now
+                                    return
+                                }
+                                action(link.url)
+                            }
+                        }
                     )
                     .accessibilityHint("Opens the publisher’s signed \(link.platform) link outside LastDB Cloud.")
                 }
@@ -168,6 +212,34 @@ struct CompatibleAppsView: View {
             }
             CatalogActionButton("Try again", action: actions.retry)
         }
+    }
+
+    private var catalogExpiry: Date? {
+        guard case let .verified(snapshot) = state else { return nil }
+        return snapshot.expiresAt
+    }
+
+    @MainActor
+    private func expireCatalogAtDeadline() async {
+        catalogEvaluatedAt = .now
+        guard case let .verified(snapshot) = state else { return }
+
+        while !Task.isCancelled {
+            let remaining = snapshot.expiresAt.timeIntervalSinceNow
+            guard remaining > 0 else {
+                catalogEvaluatedAt = .now
+                return
+            }
+            let sleepSeconds = min(remaining, 24 * 60 * 60)
+            try? await Task.sleep(nanoseconds: UInt64(sleepSeconds * 1_000_000_000))
+        }
+    }
+
+    private func catalogIsFresh(
+        _ snapshot: CompatibleAppCatalogSnapshot,
+        at date: Date = .now
+    ) -> Bool {
+        date < snapshot.expiresAt
     }
 
     private func nativeActionTitle(_ platform: String) -> LocalizedStringKey {
