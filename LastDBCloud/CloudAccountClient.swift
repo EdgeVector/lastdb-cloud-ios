@@ -9,11 +9,12 @@ final class CloudAccountModel: ObservableObject {
 
     private let client: CloudAccountClient
     private var lastReceived: CloudPaymentStatusObservation?
+    private var identityOperationGeneration = 0
     private var refreshInFlight = false
 
     init(client: CloudAccountClient = CloudAccountClient()) {
         self.client = client
-        Task { await restoreSavedConnection() }
+        Task { await restoreSavedConnection(generation: identityOperationGeneration) }
     }
 
     var actions: CloudCommerceActions {
@@ -25,33 +26,41 @@ final class CloudAccountModel: ObservableObject {
         )
     }
 
-    private func restoreSavedConnection() async {
+    private func restoreSavedConnection(generation: Int) async {
         do {
-            guard try await client.hasSavedConnection() else {
+            let hasSavedConnection = try await client.hasSavedConnection()
+            guard generation == identityOperationGeneration else { return }
+            guard hasSavedConnection else {
                 state.identity = .signedOut
                 return
             }
             state.identity = .signedIn
             await refresh(reason: .foreground)
         } catch {
+            guard generation == identityOperationGeneration else { return }
             state.identity = .connectionFailed(.unknown)
         }
     }
 
     private func startConnection() {
         guard state.identity != .connecting else { return }
-        Task { await connect() }
+        identityOperationGeneration &+= 1
+        let generation = identityOperationGeneration
+        state.identity = .connecting
+        Task { await connect(generation: generation) }
     }
 
-    private func connect() async {
-        state.identity = .connecting
+    private func connect(generation: Int) async {
         do {
             try await client.connect()
+            guard generation == identityOperationGeneration else { return }
             state.identity = .signedIn
             await refresh(reason: .connect)
         } catch let error as CloudAccountError {
+            guard generation == identityOperationGeneration else { return }
             state.identity = .connectionFailed(error.checkFailure)
         } catch {
+            guard generation == identityOperationGeneration else { return }
             state.identity = .connectionFailed(.unknown)
         }
     }
@@ -212,16 +221,30 @@ actor CloudAccountClient {
         }
 
         do {
-            let (data, response) = try await session.data(for: request)
+            let (bytes, response) = try await session.bytes(for: request)
             guard let http = response as? HTTPURLResponse,
                   http.url?.absoluteURL == url else {
+                bytes.task.cancel()
                 throw CloudAccountError.malformedReply
             }
-            guard data.count <= Self.maximumReplyBytes else {
+            guard http.expectedContentLength <= Self.maximumReplyBytes else {
+                bytes.task.cancel()
                 throw CloudAccountError.malformedReply
             }
             guard http.statusCode == 200 else {
+                bytes.task.cancel()
                 throw CloudAccountError.httpStatus(http.statusCode)
+            }
+            var data = Data()
+            if http.expectedContentLength > 0 {
+                data.reserveCapacity(Int(http.expectedContentLength))
+            }
+            for try await byte in bytes {
+                guard data.count < Self.maximumReplyBytes else {
+                    bytes.task.cancel()
+                    throw CloudAccountError.malformedReply
+                }
+                data.append(byte)
             }
             do {
                 return try JSONDecoder().decode(Reply.self, from: data)
