@@ -106,7 +106,6 @@ actor CloudAccountClient {
     private let credentials = CloudCredentialStore()
     private let redirectBlocker: CloudRedirectBlocker
     private let session: URLSession
-    private var pendingRegistration: PendingRegistration?
 
     init() {
         let configuration = URLSessionConfiguration.ephemeral
@@ -128,9 +127,13 @@ actor CloudAccountClient {
 
     func connect() async throws {
         var saved = try credentials.load() ?? CloudCredentials.fresh()
-        try credentials.save(saved)
-        let operation = try pendingRegistration ?? registrationOperation(identity: saved)
-        pendingRegistration = operation
+        if saved.pendingRegistration == nil {
+            saved.pendingRegistration = try registrationOperation(identity: saved)
+            try credentials.save(saved)
+        }
+        guard let operation = saved.pendingRegistration else {
+            throw CloudAccountError.credentialStore
+        }
         let reply: RegistrationReply
         do {
             reply = try await exchange(
@@ -142,11 +145,11 @@ actor CloudAccountClient {
             )
         } catch let error as CloudAccountError {
             if error.endsRegistrationOperation {
-                pendingRegistration = nil
+                saved.pendingRegistration = nil
+                try credentials.save(saved)
             }
             throw error
         }
-        pendingRegistration = nil
 
         guard reply.accountID == (try saved.expectedAccountID),
               Self.validAPIKey(reply.apiKey) else {
@@ -154,6 +157,7 @@ actor CloudAccountClient {
         }
 
         saved.apiKey = reply.apiKey
+        saved.pendingRegistration = nil
         try credentials.save(saved)
     }
 
@@ -246,7 +250,7 @@ actor CloudAccountClient {
                 bytes.task.cancel()
                 throw CloudAccountError.malformedReply
             }
-            guard http.expectedContentLength <= Self.maximumReplyBytes else {
+            guard http.expectedContentLength <= Int64(Self.maximumReplyBytes) else {
                 bytes.task.cancel()
                 throw CloudAccountError.malformedReply
             }
@@ -424,7 +428,7 @@ private struct RegistrationReply: Decodable {
     }
 }
 
-private struct PendingRegistration {
+private struct PendingRegistration: Codable {
     let body: Data
     let idempotencyKey: String
 }
@@ -433,12 +437,14 @@ private struct CloudCredentials: Codable {
     let privateKeyData: Data
     let deviceID: String
     var apiKey: String?
+    var pendingRegistration: PendingRegistration?
 
     static func fresh() -> CloudCredentials {
         CloudCredentials(
             privateKeyData: Curve25519.Signing.PrivateKey().rawRepresentation,
             deviceID: UUID().uuidString.lowercased(),
-            apiKey: nil
+            apiKey: nil,
+            pendingRegistration: nil
         )
     }
 
