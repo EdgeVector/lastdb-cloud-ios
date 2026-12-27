@@ -46,6 +46,14 @@ if [[ "$actual_devices_policy" != "$expected_devices_policy" ]] ||
   exit 1
 fi
 
+if [[ "$(rg -c 'guard catalogIsFresh\(snapshot\) else' LastDBCloud/CompatibleAppsView.swift)" != "2" ]] ||
+   ! rg -q '\.task\(id: catalogExpiry\)' LastDBCloud/CompatibleAppsView.swift ||
+   ! rg -q '\.onChange\(of: scenePhase\)' LastDBCloud/CompatibleAppsView.swift ||
+   ! rg -q 'if catalogIsFresh\(snapshot, at: catalogEvaluatedAt\)' LastDBCloud/CompatibleAppsView.swift; then
+  echo "Verified catalog actions must expire while open, on foreground, and again at callback time." >&2
+  exit 1
+fi
+
 if rg -n --hidden --glob '!.git/**' --glob '!scripts/source-checks.sh' '(XCTest|swift test|xcodebuild test|test-without-building)' .; then
   echo "Test source or commands are retired for this repository." >&2
   exit 1
