@@ -106,6 +106,7 @@ actor CloudAccountClient {
     private let credentials = CloudCredentialStore()
     private let redirectBlocker: CloudRedirectBlocker
     private let session: URLSession
+    private var pendingRegistration: PendingRegistration?
 
     init() {
         let configuration = URLSessionConfiguration.ephemeral
@@ -128,14 +129,24 @@ actor CloudAccountClient {
     func connect() async throws {
         var saved = try credentials.load() ?? CloudCredentials.fresh()
         try credentials.save(saved)
-        let request = try registrationRequest(identity: saved)
-        let reply: RegistrationReply = try await exchange(
-            path: "/v5/auth/cli/register",
-            method: "POST",
-            bearer: nil,
-            body: request.body,
-            headers: ["Idempotency-Key": UUID().uuidString]
-        )
+        let operation = try pendingRegistration ?? registrationOperation(identity: saved)
+        pendingRegistration = operation
+        let reply: RegistrationReply
+        do {
+            reply = try await exchange(
+                path: "/v5/auth/cli/register",
+                method: "POST",
+                bearer: nil,
+                body: operation.body,
+                headers: ["Idempotency-Key": operation.idempotencyKey]
+            )
+        } catch let error as CloudAccountError {
+            if error.endsRegistrationOperation {
+                pendingRegistration = nil
+            }
+            throw error
+        }
+        pendingRegistration = nil
 
         guard reply.accountID == (try saved.expectedAccountID),
               Self.validAPIKey(reply.apiKey) else {
@@ -144,6 +155,14 @@ actor CloudAccountClient {
 
         saved.apiKey = reply.apiKey
         try credentials.save(saved)
+    }
+
+    private func registrationOperation(identity: CloudCredentials) throws -> PendingRegistration {
+        let request = try registrationRequest(identity: identity)
+        return PendingRegistration(
+            body: request.body,
+            idempotencyKey: UUID().uuidString.lowercased()
+        )
     }
 
     func paymentStatus() async throws -> CloudPaymentStatusObservation {
@@ -305,6 +324,20 @@ enum CloudAccountError: Error {
             return .service
         }
     }
+
+    fileprivate var endsRegistrationOperation: Bool {
+        switch self {
+        case let .httpStatus(status):
+            return (400..<500).contains(status)
+                && status != 408
+                && status != 409
+                && status != 425
+                && status != 429
+        case .signedOut, .offline, .timeout, .service, .malformedReply,
+             .invalidEndpoint, .credentialStore:
+            return false
+        }
+    }
 }
 
 private final class CloudRedirectBlocker: NSObject, URLSessionTaskDelegate {
@@ -389,6 +422,11 @@ private struct RegistrationReply: Decodable {
         case apiKey = "api_key"
         case accountID = "account_id"
     }
+}
+
+private struct PendingRegistration {
+    let body: Data
+    let idempotencyKey: String
 }
 
 private struct CloudCredentials: Codable {

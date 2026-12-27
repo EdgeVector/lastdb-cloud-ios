@@ -240,7 +240,10 @@ struct CloudAccountView: View {
         LabeledContent("Can manage", value: yesNo(response.canManage))
         LabeledContent("Review required", value: yesNo(response.reviewRequired))
         LabeledContent("Payment failed", value: yesNo(response.paymentFailed))
-        cloudDateRow("Billing deadline", milliseconds: response.billingAfterMilliseconds)
+        cloudDateRow(
+            "Earliest cloud deletion eligibility",
+            milliseconds: response.billingAfterMilliseconds
+        )
         cloudDateRow("Free period ends", milliseconds: response.freeUntilMilliseconds)
         LabeledContent("Received") {
             Text(observation.receivedAt, format: .dateTime.year().month().day().hour().minute())
