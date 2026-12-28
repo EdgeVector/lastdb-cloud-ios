@@ -96,6 +96,10 @@ struct DatabaseSyncView: View {
                 )
             } else {
                 phaseRow(database)
+                backendRow(database.backend)
+                publicationRow(database.ownerPublication)
+                authorityRow(database.authority)
+                supportedReadRow(database.supportedRead)
                 slotRows(database.slot)
             }
         } header: {
@@ -116,10 +120,10 @@ struct DatabaseSyncView: View {
                 detail: connectingDetail(step),
                 systemImage: "arrow.triangle.2.circlepath"
             )
-        case .ready:
+        case .completedTurn:
             SyncStatusRow(
-                title: "Ready",
-                detail: "This database completed its latest independent turn.",
+                title: "Turn completed",
+                detail: "This database completed its latest independent turn. That alone does not establish Direct availability.",
                 systemImage: "checkmark.circle"
             )
         case .retry:
@@ -148,6 +152,94 @@ struct DatabaseSyncView: View {
                 detail: "The adapter did not report a current state for this database.",
                 systemImage: "questionmark.circle"
             )
+        }
+    }
+
+    private func backendRow(_ backend: DatabaseSyncState.BackendSelection) -> some View {
+        let presentation: (String, String, String) = switch backend {
+        case .relay:
+            ("Relay selected", "The authoritative selection for this database is relay.", "arrow.left.arrow.right")
+        case .direct:
+            ("Direct selected", "The authoritative selection for this database is Direct.", "externaldrive")
+        case .waiting:
+            ("Backend selection waiting", "Waiting for an authoritative backend selection for this database.", "clock")
+        case .unavailable:
+            ("Backend selection unavailable", "No backend selection is available for this database.", "nosign")
+        case .offline:
+            ("Backend selection offline", "The backend selection source is offline for this database.", "wifi.slash")
+        case .inaccessible:
+            ("Backend selection inaccessible", "This node cannot access the backend selection for this database.", "lock.slash")
+        case .unknown:
+            ("Backend selection unknown", "The adapter did not report an authoritative backend selection for this database.", "questionmark.circle")
+        }
+        return SyncStatusRow(title: presentation.0, detail: presentation.1, systemImage: presentation.2)
+    }
+
+    private func publicationRow(_ publication: DatabaseSyncState.OwnerPublication) -> some View {
+        let presentation: (String, String, String) = switch publication {
+        case .waitingForOwner:
+            ("Waiting for owner publication", "A fresh owner publication has not been accepted for this database.", "clock")
+        case .publishing:
+            ("Owner publication in progress", "The owner publication has not yet been reported as accepted.", "arrow.up.circle")
+        case .accepted:
+            ("Owner publication accepted", "Storage acceptance and owner readback reported a fresh publication for this database.", "checkmark.seal")
+        case .unavailable:
+            ("Owner publication unavailable", "Owner publication evidence is unavailable for this database.", "nosign")
+        case .offline:
+            ("Owner publication offline", "The owner publication evidence source is offline for this database.", "wifi.slash")
+        case .inaccessible:
+            ("Owner publication inaccessible", "This node cannot access owner publication evidence for this database.", "lock.slash")
+        case .unknown:
+            ("Owner publication unknown", "The adapter did not report owner publication evidence for this database.", "questionmark.circle")
+        }
+        return SyncStatusRow(title: presentation.0, detail: presentation.1, systemImage: presentation.2)
+    }
+
+    private func authorityRow(_ authority: DatabaseSyncState.Authority) -> some View {
+        let presentation: (String, String, String) = switch authority {
+        case .owner:
+            ("Owner authority confirmed", "Actual owner authority was reported for this database.", "person.badge.key")
+        case let .activeGrant(role):
+            ("\(roleName(role)) grant active", "An actual \(roleName(role).lowercased()) grant was reported for this database.", "key")
+        case let .noGrant(role):
+            ("\(roleName(role)) grant unavailable", "No active \(roleName(role).lowercased()) grant was reported for this database.", "key.slash")
+        case let .waiting(role):
+            ("\(roleName(role)) authority waiting", "Waiting for actual authority or grant evidence for this database.", "clock")
+        case let .unavailable(role):
+            ("\(roleName(role)) authority unavailable", "Authority or grant evidence is unavailable for this database.", "nosign")
+        case let .offline(role):
+            ("\(roleName(role)) authority offline", "The authority or grant evidence source is offline for this database.", "wifi.slash")
+        case let .inaccessible(role):
+            ("\(roleName(role)) authority inaccessible", "This node cannot access authority or grant evidence for this database.", "lock.slash")
+        case let .unknown(role):
+            ("\(roleName(role)) authority unknown", "The adapter did not report authority or grant evidence for this database.", "questionmark.circle")
+        }
+        return SyncStatusRow(title: presentation.0, detail: presentation.1, systemImage: presentation.2)
+    }
+
+    private func supportedReadRow(_ read: DatabaseSyncState.SupportedRead) -> some View {
+        let presentation: (String, String, String) = switch read {
+        case let .confirmed(role):
+            ("\(roleName(role)) read confirmed", "A supported \(roleName(role).lowercased()) read was reported for the accepted publication.", "checkmark.circle")
+        case let .waiting(role):
+            ("\(roleName(role)) read waiting", "Waiting for a supported read result for the accepted publication.", "clock")
+        case let .unavailable(role):
+            ("\(roleName(role)) read unavailable", "No supported read result is available for this database.", "nosign")
+        case let .offline(role):
+            ("\(roleName(role)) read offline", "The supported read result source is offline for this database.", "wifi.slash")
+        case let .inaccessible(role):
+            ("\(roleName(role)) read inaccessible", "This node cannot access the supported read result for this database.", "lock.slash")
+        case let .unknown(role):
+            ("\(roleName(role)) read unknown", "The adapter did not report a supported read result for this database.", "questionmark.circle")
+        }
+        return SyncStatusRow(title: presentation.0, detail: presentation.1, systemImage: presentation.2)
+    }
+
+    private func roleName(_ role: DatabaseSyncState.Role) -> String {
+        switch role {
+        case .owner: "Owner"
+        case .member: "Member"
+        case .publicReader: "Public reader"
         }
     }
 

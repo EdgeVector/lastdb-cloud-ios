@@ -18,7 +18,57 @@ struct DatabaseSyncState: Equatable, Sendable {
         let id: String
         let displayName: String
         let phase: Phase
+        let backend: BackendSelection
+        let ownerPublication: OwnerPublication
+        let authority: Authority
+        let supportedRead: SupportedRead
         let slot: Slot
+    }
+
+    enum Role: Equatable, Sendable {
+        case owner
+        case member
+        case publicReader
+    }
+
+    enum BackendSelection: Equatable, Sendable {
+        case relay
+        case direct
+        case waiting
+        case unavailable
+        case offline
+        case inaccessible
+        case unknown
+    }
+
+    enum OwnerPublication: Equatable, Sendable {
+        case waitingForOwner
+        case publishing
+        case accepted
+        case unavailable
+        case offline
+        case inaccessible
+        case unknown
+    }
+
+    enum Authority: Equatable, Sendable {
+        case owner
+        case activeGrant(Role)
+        case noGrant(Role)
+        case waiting(Role)
+        case unavailable(Role)
+        case offline(Role)
+        case inaccessible(Role)
+        case unknown(Role)
+    }
+
+    enum SupportedRead: Equatable, Sendable {
+        case confirmed(Role)
+        case waiting(Role)
+        case unavailable(Role)
+        case offline(Role)
+        case inaccessible(Role)
+        case unknown(Role)
     }
 
     struct Slot: Equatable, Sendable {
@@ -39,7 +89,7 @@ struct DatabaseSyncState: Equatable, Sendable {
 
     enum Phase: Equatable, Sendable {
         case connecting(ConnectionStep)
-        case ready
+        case completedTurn
         case retry
         case error(DatabaseFailure)
         case unknown
