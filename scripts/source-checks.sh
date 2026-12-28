@@ -169,6 +169,34 @@ for visible_proof_fragment in \
     exit 1
   fi
 done
+
+for dual_read_truth_fragment in \
+  'let backend: BackendSelection' \
+  'let ownerPublication: OwnerPublication' \
+  'let authority: Authority' \
+  'let supportedRead: SupportedRead' \
+  'case completedTurn'; do
+  if ! grep -Fq -- "$dual_read_truth_fragment" LastDBCloud/DatabaseSyncState.swift; then
+    echo "The dormant database model lost a required independent dual-read truth." >&2
+    exit 1
+  fi
+done
+for dual_read_truth_fragment in \
+  'That alone does not establish Direct availability.' \
+  'Backend selection waiting' \
+  'Owner publication accepted' \
+  'Actual owner authority was reported for this database.' \
+  'A supported \(roleName(role).lowercased()) read was reported for the accepted publication.'; do
+  if ! grep -Fq -- "$dual_read_truth_fragment" LastDBCloud/DatabaseSyncView.swift; then
+    echo "The dormant database view lost a required independent dual-read truth." >&2
+    exit 1
+  fi
+done
+if grep -Eq -- 'case ready|title: "Ready"' \
+  LastDBCloud/DatabaseSyncState.swift LastDBCloud/DatabaseSyncView.swift; then
+  echo "A completed database turn must not be presented as Direct-ready." >&2
+  exit 1
+fi
 if [[ "$(grep -Ec -- 'case (accountNotConnected|storeKitUnconfigured|catalogNotConfigured) = ' \
   LastDBCloud/ProofStageReporter.swift)" -ne 3 ]] \
   || [[ "$(grep -Ec -- 'case directSyncUnconfigured = ' \
