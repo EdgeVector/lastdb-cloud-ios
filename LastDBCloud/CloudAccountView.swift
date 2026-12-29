@@ -22,7 +22,7 @@ struct CloudAccountView: View {
                 actionSection
                 privacySection
             }
-            .navigationTitle("LastDB iOS")
+            .navigationTitle("LastDB")
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { actions.foreground?() }
             }

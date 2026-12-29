@@ -1,6 +1,6 @@
-# LastDB iOS
+# LastDB
 
-This repository contains the deliberately small LastDB iOS app. It presents honest account, subscription, compatible-app catalog, and database sync states. The account status adapter is live; the StoreKit reconciliation and database sync status boundaries are intentionally unconfigured at the app root until approved service operations are supplied.
+This repository contains the deliberately small LastDB app for iOS. It presents honest account, subscription, compatible-app catalog, and database sync states. The account status adapter is live; the StoreKit reconciliation and database sync status boundaries are intentionally unconfigured at the app root until approved service operations are supplied.
 
 The database sync model keeps every database independent. A local first snapshot stages before that database is served, then the database connects on its own first turn with its own driver, deadline, and retry slot. Up to four turns can run at once. A clone conflict, closed store, bad share link, default-database failure, or exhausted retries affects only that database. Wrong build, identity, and connection refusals are whole-node states. A completed turn is only turn progress, not Direct readiness. The dormant configured UI reports each database’s authoritative selected backend, accepted fresh owner publication, actual owner authority or role grant, and supported role read as separate facts, including explicit waiting, unavailable, offline, inaccessible, and unknown states.
 
