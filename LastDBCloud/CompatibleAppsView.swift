@@ -260,9 +260,9 @@ struct CompatibleAppsView: View {
 
     private func nativeActionHint(_ platform: String) -> LocalizedStringKey {
         switch platform {
-        case "ios": "Opens the publisher’s signed App Store link outside LastDB Cloud."
-        case "macos": "Opens the publisher’s signed Mac download link outside LastDB Cloud."
-        default: "Opens the publisher’s signed link outside LastDB Cloud."
+        case "ios": "Opens the publisher’s signed App Store link outside LastDB iOS."
+        case "macos": "Opens the publisher’s signed Mac download link outside LastDB iOS."
+        default: "Opens the publisher’s signed link outside LastDB iOS."
         }
     }
 }

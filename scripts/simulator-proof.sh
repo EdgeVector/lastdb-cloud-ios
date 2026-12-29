@@ -10,7 +10,7 @@ expected_account_stage="account_not_connected"
 expected_storekit_stage="storekit_unconfigured"
 expected_catalog_stage="catalog_not_configured"
 expected_sync_stage="direct_sync_unconfigured"
-device_name="LastDB Cloud CI ${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-0}"
+device_name="LastDB iOS CI ${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-0}"
 device_id=""
 summary_started=false
 
