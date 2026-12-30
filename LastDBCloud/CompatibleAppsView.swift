@@ -95,7 +95,7 @@ struct CompatibleAppsView: View {
             }
         }
         Section {
-            LabeledContent("Catalog checked") {
+            LabeledContent("Catalog generated") {
                 Text(snapshot.generatedAt, format: .dateTime.year().month().day().hour().minute())
             }
             Text("Only a current signed catalog can offer an action.")
@@ -215,7 +215,7 @@ struct CompatibleAppsView: View {
         Section {
             CatalogStatusRow(title: title, detail: detail, systemImage: systemImage)
             if let lastVerified {
-                Text("A catalog was previously verified at \(lastVerified.generatedAt.formatted(date: .abbreviated, time: .shortened)), but saved status does not enable an app.")
+                Text("A previously verified catalog was generated at \(lastVerified.generatedAt.formatted(date: .abbreviated, time: .shortened)), but saved status does not enable an app.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
