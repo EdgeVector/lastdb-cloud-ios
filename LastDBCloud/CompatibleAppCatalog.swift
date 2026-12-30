@@ -1,3 +1,4 @@
+import Combine
 import CryptoKit
 import Foundation
 
@@ -129,10 +130,73 @@ enum CompatibleAppCatalogError: Error, Equatable {
     case expired
 }
 
+/// The source supplies bounded chunks from an explicitly configured signed catalog.
+/// It must also bound its own buffering and stop producing when the stream is cancelled.
+struct CompatibleAppCatalogSource {
+    let request: CompatibleAppCatalogRequest
+    let trustedKeys: [Data]
+    let bytes: () -> AsyncThrowingStream<Data, Error>
+}
+
+@MainActor
+final class CompatibleAppCatalogModel: ObservableObject {
+    @Published private(set) var state: CompatibleAppCatalogState = .notConfigured
+    private let source: CompatibleAppCatalogSource?
+    private var lastVerified: CompatibleAppCatalogSnapshot?
+    private var loading = false
+
+    init(source: CompatibleAppCatalogSource? = nil) {
+        self.source = source
+    }
+
+    var actions: CompatibleAppActions {
+        CompatibleAppActions(retry: source == nil ? nil : { [weak self] in
+            Task { await self?.load() }
+        })
+    }
+
+    func load() async {
+        guard let source, !loading else { return }
+        loading = true
+        state = .loading
+        defer { loading = false }
+
+        do {
+            var envelope = Data()
+            for try await chunk in source.bytes() {
+                try Task.checkCancellation()
+                guard chunk.count <= CompatibleAppCatalogVerifier.maximumEnvelopeBytes - envelope.count else {
+                    throw CompatibleAppCatalogError.malformedEnvelope
+                }
+                envelope.append(chunk)
+            }
+            try Task.checkCancellation()
+            let snapshot = try CompatibleAppCatalogVerifier.verify(
+                envelope: envelope, trustedKeys: source.trustedKeys, request: source.request
+            )
+            lastVerified = snapshot
+            state = .verified(snapshot)
+        } catch is CancellationError {
+            state = .failed(lastVerified: lastVerified)
+        } catch let error as CompatibleAppCatalogError {
+            switch error {
+            case .invalidSignature, .unknownSigningKey:
+                state = .signatureInvalid
+            default:
+                state = .failed(lastVerified: lastVerified)
+            }
+        } catch let error as URLError where error.code == .notConnectedToInternet {
+            state = .offline(lastVerified: lastVerified)
+        } catch {
+            state = .failed(lastVerified: lastVerified)
+        }
+    }
+}
+
 struct CompatibleAppCatalogVerifier {
     private static let documentKind = "registry.store"
     private static let maximumPayloadBytes = 16 * 1024 * 1024
-    private static let maximumEnvelopeBytes = maximumPayloadBytes / 3 * 4 + 65_536
+    static let maximumEnvelopeBytes = maximumPayloadBytes / 3 * 4 + 65_536
 
     /// Verifies the registry envelope before decoding any catalog fields. The caller supplies
     /// keys and requested context from the same accepted environment configuration as LastDB.

@@ -16,17 +16,25 @@ private struct LastDBCloudRootView: View {
     }
 }
 
-private struct LiveAccountRootView: View {
+struct LiveAccountRootView: View {
     @StateObject private var account = CloudAccountModel(
         commerce: .unconfigured()
     )
+    @StateObject private var catalog: CompatibleAppCatalogModel
+
+    init(catalogSource: CompatibleAppCatalogSource? = nil) {
+        _catalog = StateObject(wrappedValue: CompatibleAppCatalogModel(source: catalogSource))
+    }
 
     var body: some View {
         AccountTabs(
             state: account.state,
             actions: account.actions,
-            databaseSync: .unconfigured
+            databaseSync: .unconfigured,
+            catalogState: catalog.state,
+            catalogActions: catalog.actions
         )
+        .task { await catalog.load() }
     }
 }
 
@@ -40,16 +48,22 @@ private struct AccountTabs: View {
     let state: CloudCommerceState
     let actions: CloudCommerceActions
     let databaseSync: DatabaseSyncState
+    let catalogState: CompatibleAppCatalogState
+    let catalogActions: CompatibleAppActions
     @State private var selectedTab: Tab
 
     init(
         state: CloudCommerceState,
         actions: CloudCommerceActions,
-        databaseSync: DatabaseSyncState
+        databaseSync: DatabaseSyncState,
+        catalogState: CompatibleAppCatalogState,
+        catalogActions: CompatibleAppActions
     ) {
         self.state = state
         self.actions = actions
         self.databaseSync = databaseSync
+        self.catalogState = catalogState
+        self.catalogActions = catalogActions
         _selectedTab = State(
             initialValue: ProofStageReporter.syncTabRequested
                 ? .sync
@@ -65,7 +79,7 @@ private struct AccountTabs: View {
             DatabaseSyncView(state: databaseSync)
                 .tabItem { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }
                 .tag(Tab.sync)
-            CompatibleAppsView()
+            CompatibleAppsView(state: catalogState, actions: catalogActions)
                 .tabItem { Label("Apps", systemImage: "square.grid.2x2") }
                 .tag(Tab.apps)
         }
