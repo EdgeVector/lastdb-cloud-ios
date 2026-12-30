@@ -114,6 +114,7 @@ struct CompatibleAppsView: View {
             Text("The catalog expired at \(snapshot.expiresAt.formatted(date: .abbreviated, time: .shortened)).")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+            CatalogActionButton("Try again", action: actions.retry)
         }
     }
 
