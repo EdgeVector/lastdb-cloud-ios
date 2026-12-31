@@ -196,6 +196,7 @@ final class CompatibleAppCatalogModel: ObservableObject {
 struct CompatibleAppCatalogVerifier {
     private static let documentKind = "registry.store"
     private static let maximumPayloadBytes = 16 * 1024 * 1024
+    private static let maximumEncodedPayloadBytes = ((maximumPayloadBytes + 2) / 3) * 4
     static let maximumEnvelopeBytes = maximumPayloadBytes / 3 * 4 + 65_536
 
     /// Verifies the registry envelope before decoding any catalog fields. The caller supplies
@@ -212,6 +213,8 @@ struct CompatibleAppCatalogVerifier {
         guard envelope.count <= maximumEnvelopeBytes,
               let signed = try? decoder.decode(SignedEnvelope.self, from: envelope),
               signed.signature.alg == "ed25519",
+              signed.payload.utf8.count <= maximumEncodedPayloadBytes,
+              signed.signature.sig.utf8.count <= 88,
               let payload = Data(base64Encoded: signed.payload),
               payload.count <= maximumPayloadBytes,
               let signature = Data(base64Encoded: signed.signature.sig),
