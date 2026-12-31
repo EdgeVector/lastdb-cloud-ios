@@ -214,7 +214,7 @@ struct CloudAccountView: View {
                 .first?.value {
                 StatusRow(
                     title: "Apple evidence needs support",
-                    detail: "LastDB Cloud could not accept retained Apple transaction evidence. Payment-status checks do not clear this result.",
+                    detail: "There was a problem checking retained Apple transaction evidence. Payment-status checks do not clear this result.",
                     systemImage: "exclamationmark.shield"
                 )
                 cloudFailure(failure)
