@@ -152,10 +152,10 @@ struct CloudAccountView: View {
             case .verificationFailed:
                 StatusRow(
                     title: "Purchase couldn’t be verified",
-                    detail: "Apple verification did not complete. Try again or contact support.",
+                    detail: "There was a problem verifying a purchase. Try again or contact support.",
                     systemImage: "exclamationmark.shield"
                 )
-                ActionButton("Try Apple again", action: actions.retryApple)
+                ActionButton("Try again", action: actions.retryApple)
             case .cancelled:
                 EmptyView()
             case .restoring:
@@ -200,9 +200,9 @@ struct CloudAccountView: View {
                 ActionButton("Try Apple again", action: actions.retryApple)
             }
         } header: {
-            Text("Apple observation")
+            Text("Apple purchases")
         } footer: {
-            Text("This section reports only what Apple observed.")
+            Text("This section shows Apple purchase information and LastDB Cloud reconciliation results.")
         }
     }
 
