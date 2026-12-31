@@ -168,8 +168,8 @@ struct CloudAccountView: View {
                 )
             case .restoreConflict:
                 StatusRow(
-                    title: "Apple purchase belongs elsewhere",
-                    detail: "Restore did not change an account. Contact support.",
+                    title: "Apple purchase conflict",
+                    detail: "There was a problem matching a restored Apple purchase.",
                     systemImage: "person.crop.circle.badge.exclamationmark"
                 )
             case .restoreEvidencePending:
@@ -186,8 +186,8 @@ struct CloudAccountView: View {
                 )
             case let .restoreEvidenceFailed(failure):
                 StatusRow(
-                    title: "Restored evidence needs support",
-                    detail: "LastDB Cloud could not accept all restored Apple evidence. No account access was changed.",
+                    title: "Restored evidence needs attention",
+                    detail: "There was a problem checking restored Apple evidence.",
                     systemImage: "exclamationmark.shield"
                 )
                 cloudFailure(failure)
@@ -430,14 +430,14 @@ struct CloudAccountView: View {
             )
         case .accountConflict:
             StatusRow(
-                title: "Apple purchase belongs elsewhere",
-                detail: "LastDB Cloud did not attach this purchase. Contact support; no account was changed.",
+                title: "Apple purchase conflict",
+                detail: "There was a problem matching an Apple purchase.",
                 systemImage: "person.crop.circle.badge.exclamationmark"
             )
         case .verification:
             StatusRow(
                 title: "Purchase couldn’t be verified",
-                detail: "LastDB Cloud did not accept the signed Apple evidence. No access was granted.",
+                detail: "There was a problem verifying Apple evidence.",
                 systemImage: "exclamationmark.shield"
             )
         case .unknown:
