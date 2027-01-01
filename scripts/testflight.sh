@@ -63,6 +63,12 @@ run_xcodebuild() {
       printf 'xcodebuild (%s) failed with status %s; no Swift compiler diagnostic was found.\n' \
         "$phase" "$xcodebuild_status" >&2
     fi
+    if [[ "$phase" == "export" ]]; then
+      # Signing and upload errors come from Apple, not from the compiler. These
+      # lines say what Apple refused, without paths or the rest of the log.
+      awk '/^error: / && !/\/(Users|private|var)\// && shown < 10 { print substr($0, 1, 500); shown++ }' \
+        "$log_file" >&2 || true
+    fi
     printf 'Raw xcodebuild output remained in the runner temporary directory until cleanup.\n' >&2
     exit "$xcodebuild_status"
   fi
