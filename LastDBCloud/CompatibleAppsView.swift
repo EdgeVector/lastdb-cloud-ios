@@ -151,6 +151,16 @@ struct CompatibleAppsView: View {
                 )
                 .accessibilityFocused($focusedActionID, equals: "managed-\(app.id)")
                 .accessibilityHint("Continues to the supported managed setup for this app.")
+                if app.id == "lastcorp" && managedAction == nil {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Connect using LastCorp")
+                            .font(.headline)
+                        Text("On your Mac, open LastCorp and choose Connect a phone. On your iPhone, open LastCorp and choose Scan the code. Follow the instructions and check the connection in LastCorp.")
+                        Text("The displayed code expires after five minutes, but access granted during setup can last longer. Closing the screen or replacing the code does not immediately revoke access.")
+                        Text("If LastCorp offers Connect again, read its confirmation carefully: it removes this phone’s saved identity and conversations.")
+                    }
+                    .font(.subheadline)
+                }
             case .nativeOnly:
                 CatalogStatusRow(
                     title: "Available as a native app",
