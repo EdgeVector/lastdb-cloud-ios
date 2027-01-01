@@ -1730,6 +1730,8 @@ GENERATE_INFOPLIST_FILE = YES;
 GENERATE_INFOPLIST_FILE = YES;
 INFOPLIST_KEY_CFBundleDisplayName = "LastDB";
 INFOPLIST_KEY_CFBundleDisplayName = "LastDB";
+INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
+INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -1768,7 +1770,7 @@ actual_build_settings="$(
 if [[ "$actual_project_object_ids" != "$expected_project_object_ids" ]] ||
    [[ "$actual_project_isa_inventory" != "$expected_project_isa_inventory" ]] ||
    [[ "$actual_build_settings" != "$expected_build_settings" ]] ||
-   [[ "$(shasum -a 256 "$project_file" | awk '{print $1}')" != "63f89bb82337f349e2db9c0ff15edcf37016205625211cd112d656896a9d2e1d" ]] ||
+   [[ "$(shasum -a 256 "$project_file" | awk '{print $1}')" != "d97826ba8c6cdbfa1b453951ac9e587ba3d5d87e1d3186f57b753fbf51351d14" ]] ||
    [[ "$(grep -Fc -- 'targets = (A10000000000000000000005);' "$project_file")" != "1" ]] ||
    [[ "$(grep -Fc -- 'buildPhases = (A10000000000000000000009, A1000000000000000000000A, A1000000000000000000000B);' "$project_file")" != "1" ]] ||
    [[ "$(grep -Fc -- 'fileSystemSynchronizedGroups = (A10000000000000000000006);' "$project_file")" != "1" ]] ||
