@@ -122,92 +122,91 @@ fi
 require_simulator_proof_fragment \
   $'if [[ $cleanup_status -ne 0 ]]; then\n    if [[ $proof_status -ne 0 ]]; then\n      printf \'Proof failed with status %s before simulator cleanup also failed.\\n\' "$proof_status" >&2\n      exit "$proof_status"\n    fi\n    exit "$cleanup_status"\n  fi\n\n  exit "$proof_status"\n}\ntrap \'cleanup "$?"\' EXIT' \
   "proof failure and cleanup precedence changed"
-require_simulator_proof_fragment \
-  $'xcrun simctl install "$device_id" "$app_path"\nxcrun simctl launch "$device_id" "$bundle_id" --proof-stage-reporting' \
-  "the successful install and proof launch contract changed"
-require_simulator_proof_fragment \
-  $'xcrun simctl terminate "$device_id" "$bundle_id"\nxcrun simctl launch "$device_id" "$bundle_id" \\\n  --proof-stage-reporting --proof-selected-tab=apps' \
-  "the production Apps tab proof launch contract changed"
-require_simulator_proof_fragment \
-  $'printf \'%s\\n%s\\n\' "$expected_account_stage" "$expected_storekit_stage" \\\n  >"$proof_root/cloud-stages.txt"\nxcrun simctl io "$device_id" screenshot "$proof_root/cloud-account-storekit.png"' \
-  "the visible account and StoreKit proof artifact contract changed"
-require_simulator_proof_fragment \
-  $'printf \'%s\\n\' "$expected_catalog_stage" >"$proof_root/catalog-stage.txt"\nxcrun simctl io "$device_id" screenshot "$proof_root/apps-catalog.png"' \
-  "the visible catalog proof artifact contract changed"
-require_simulator_proof_fragment \
-  $'xcrun simctl terminate "$device_id" "$bundle_id"\nxcrun simctl launch "$device_id" "$bundle_id" \\\n  --proof-stage-reporting --proof-selected-tab=sync' \
-  "the production Sync tab proof launch contract changed"
-require_simulator_proof_fragment \
-  $'printf \'%s\\n\' "$expected_sync_stage" >"$proof_root/sync-stage.txt"\nxcrun simctl io "$device_id" screenshot "$proof_root/direct-sync-unconfigured.png"' \
-  "the visible Direct Sync proof artifact contract changed"
-
-for visible_proof_fragment in \
+for accessibility_fragment in \
   '.accessibilityIdentifier("cloud.account.not-connected")' \
-  '.reportProofStageOnAppearance(.accountNotConnected)' \
-  '.accessibilityIdentifier("cloud.storekit.unconfigured")' \
-  '.reportProofStageOnAppearance(.storeKitUnconfigured)'; do
-  if ! grep -Fq -- "$visible_proof_fragment" LastDBCloud/CloudAccountView.swift; then
-    echo "The production Cloud view lost a required visible proof state." >&2
+  '.accessibilityIdentifier("cloud.storekit.unconfigured")'; do
+  if ! grep -Fq -- "$accessibility_fragment" LastDBCloud/CloudAccountView.swift; then
+    echo "The production Cloud view lost an accessibility identifier." >&2
     exit 1
   fi
 done
-for visible_proof_fragment in \
-  '.accessibilityIdentifier("apps.catalog.not-configured")' \
-  '.reportProofStageOnAppearance(.catalogNotConfigured)'; do
-  if ! grep -Fq -- "$visible_proof_fragment" LastDBCloud/CompatibleAppsView.swift; then
-    echo "The production Apps view lost its required visible catalog proof state." >&2
-    exit 1
-  fi
-done
-for visible_proof_fragment in \
+if ! grep -Fq -- '.accessibilityIdentifier("apps.catalog.not-configured")' LastDBCloud/CompatibleAppsView.swift; then
+  echo "The production Apps view lost its catalog accessibility identifier." >&2
+  exit 1
+fi
+
+for sync_boundary_fragment in \
   '.accessibilityIdentifier("cloud.direct-sync.unconfigured")' \
-  '.reportProofStageOnAppearance(.directSyncUnconfigured)' \
   'No approved status adapter is connected in this production app.' \
   'No database or service was contacted to produce this state.'; do
-  if ! grep -Fq -- "$visible_proof_fragment" LastDBCloud/DatabaseSyncView.swift; then
-    echo "The production Sync view lost its honest unconfigured proof state." >&2
+  if ! grep -Fq -- "$sync_boundary_fragment" LastDBCloud/DatabaseSyncView.swift; then
+    echo "The production Sync view lost its honest unconfigured state." >&2
     exit 1
   fi
 done
 
-for dual_read_truth_fragment in \
+for direct_sync_truth_fragment in \
   'let backend: BackendSelection' \
   'let ownerPublication: OwnerPublication' \
   'let authority: Authority' \
   'let supportedRead: SupportedRead' \
   'case completedTurn'; do
-  if ! grep -Fq -- "$dual_read_truth_fragment" LastDBCloud/DatabaseSyncState.swift; then
-    echo "The dormant database model lost a required independent dual-read truth." >&2
+  if ! grep -Fq -- "$direct_sync_truth_fragment" LastDBCloud/DatabaseSyncState.swift; then
+    echo "The dormant database model lost a required independent Direct Sync truth." >&2
     exit 1
   fi
 done
-for dual_read_truth_fragment in \
+for direct_sync_truth_fragment in \
   'That alone does not establish Direct availability.' \
+  'Direct selected' \
   'Backend selection waiting' \
   'Owner publication accepted' \
   'Actual owner authority was reported for this database.' \
   'A supported \(roleName(role).lowercased()) read was reported for the accepted publication.'; do
-  if ! grep -Fq -- "$dual_read_truth_fragment" LastDBCloud/DatabaseSyncView.swift; then
-    echo "The dormant database view lost a required independent dual-read truth." >&2
+  if ! grep -Fq -- "$direct_sync_truth_fragment" LastDBCloud/DatabaseSyncView.swift; then
+    echo "The dormant database view lost a required independent Direct Sync truth." >&2
     exit 1
   fi
 done
+if grep -Eq -- 'case relay' LastDBCloud/DatabaseSyncState.swift \
+  || grep -Eq -- 'case \.relay|Relay selected' LastDBCloud/DatabaseSyncView.swift; then
+  echo "Database sync must remain Direct Sync-only without legacy relay selection." >&2
+  exit 1
+fi
 if grep -Eq -- 'case ready|title: "Ready"' \
   LastDBCloud/DatabaseSyncState.swift LastDBCloud/DatabaseSyncView.swift; then
   echo "A completed database turn must not be presented as Direct-ready." >&2
   exit 1
 fi
-if [[ "$(grep -Ec -- 'case (accountNotConnected|storeKitUnconfigured|catalogNotConfigured) = ' \
-  LastDBCloud/ProofStageReporter.swift)" -ne 3 ]] \
-  || [[ "$(grep -Ec -- 'case directSyncUnconfigured = ' \
-    LastDBCloud/ProofStageReporter.swift)" -ne 1 ]] \
-  || ! grep -Fq -- 'arguments.contains(launchArgument) && arguments.contains(appsTabArgument)' \
-    LastDBCloud/ProofStageReporter.swift \
-  || ! grep -Fq -- 'arguments.contains(launchArgument) && arguments.contains(syncTabArgument)' \
-    LastDBCloud/ProofStageReporter.swift; then
-  echo "The proof reporter must retain the honest stages and proof-gated tab selection." >&2
+
+app_icon_png="LastDBCloud/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png"
+app_icon_sips="$(sips -g pixelWidth -g pixelHeight -g hasAlpha -g space "$app_icon_png")"
+if ! grep -Fq -- 'pixelWidth: 1024' <<<"$app_icon_sips" \
+  || ! grep -Fq -- 'pixelHeight: 1024' <<<"$app_icon_sips" \
+  || ! grep -Fq -- 'hasAlpha: no' <<<"$app_icon_sips" \
+  || ! grep -Fq -- 'space: RGB' <<<"$app_icon_sips"; then
+  echo "The app icon must be an opaque 1024x1024 RGB PNG." >&2
   exit 1
 fi
+
+testflight_script="scripts/testflight.sh"
+if [[ ! -x "$testflight_script" ]]; then
+  echo "scripts/testflight.sh must be executable." >&2
+  exit 1
+fi
+for testflight_fragment in \
+  'chmod 700 "$WORK"' \
+  'chmod 600 "$KEY_PATH"' \
+  'umask 077' \
+  'CODE_SIGNING_ALLOWED=NO' \
+  'Assets.car' \
+  'PrivacyInfo.xcprivacy'; do
+  if ! grep -Fq -- "$testflight_fragment" "$testflight_script"; then
+    printf '%s: missing required archive or key-isolation check (%s)\n' \
+      "$testflight_script" "$testflight_fragment" >&2
+    exit 1
+  fi
+done
 
 swift - "${swift_source_files[@]}" <<'SWIFT'
 import Foundation
@@ -1511,7 +1510,7 @@ if let root = sources[rootPath] {
         ("LastDBCloudApp", "structLastDBCloudApp:App{varbody:someScene{WindowGroup{LastDBCloudRootView()}}}"),
         ("LastDBCloudRootView", "structLastDBCloudRootView:View{varbody:someView{LiveAccountRootView()}}"),
         ("LiveAccountRootView", "structLiveAccountRootView:View{@StateObjectprivatevaraccount=CloudAccountModel(commerce:.unconfigured())@StateObjectprivatevarcatalog:CompatibleAppCatalogModelinit(catalogSource:CompatibleAppCatalogSource?=nil){_catalog=StateObject(wrappedValue:CompatibleAppCatalogModel(source:catalogSource))}varbody:someView{AccountTabs(state:account.state,actions:account.actions,databaseSync:.unconfigured,catalogState:catalog.state,catalogActions:catalog.actions).task{awaitcatalog.load()}}}"),
-        ("AccountTabs", "structAccountTabs:View{privateenumTab:Hashable{casecloudcasesynccaseapps}letstate:CloudCommerceStateletactions:CloudCommerceActionsletdatabaseSync:DatabaseSyncStateletcatalogState:CompatibleAppCatalogStateletcatalogActions:CompatibleAppActions@StateprivatevarselectedTab:Tabinit(state:CloudCommerceState,actions:CloudCommerceActions,databaseSync:DatabaseSyncState,catalogState:CompatibleAppCatalogState,catalogActions:CompatibleAppActions){self.state=stateself.actions=actionsself.databaseSync=databaseSyncself.catalogState=catalogStateself.catalogActions=catalogActions_selectedTab=State(initialValue:ProofStageReporter.syncTabRequested?.sync:(ProofStageReporter.appsTabRequested?.apps:.cloud))}varbody:someView{TabView(selection:$selectedTab){CloudAccountView(state:state,actions:actions).tabItem{Label(\"+\",systemImage:\"+\")}.tag(Tab.cloud)DatabaseSyncView(state:databaseSync).tabItem{Label(\"+\",systemImage:\"+\")}.tag(Tab.sync)CompatibleAppsView(state:catalogState,actions:catalogActions).tabItem{Label(\"+\",systemImage:\"+\")}.tag(Tab.apps)}}}")
+        ("AccountTabs", "structAccountTabs:View{privateenumTab:Hashable{casecloudcasesynccaseapps}letstate:CloudCommerceStateletactions:CloudCommerceActionsletdatabaseSync:DatabaseSyncStateletcatalogState:CompatibleAppCatalogStateletcatalogActions:CompatibleAppActions@StateprivatevarselectedTab:Tabinit(state:CloudCommerceState,actions:CloudCommerceActions,databaseSync:DatabaseSyncState,catalogState:CompatibleAppCatalogState,catalogActions:CompatibleAppActions){self.state=stateself.actions=actionsself.databaseSync=databaseSyncself.catalogState=catalogStateself.catalogActions=catalogActions_selectedTab=State(initialValue:.cloud)}varbody:someView{TabView(selection:$selectedTab){CloudAccountView(state:state,actions:actions).tabItem{Label(\"+\",systemImage:\"+\")}.tag(Tab.cloud)DatabaseSyncView(state:databaseSync).tabItem{Label(\"+\",systemImage:\"+\")}.tag(Tab.sync)CompatibleAppsView(state:catalogState,actions:catalogActions).tabItem{Label(\"+\",systemImage:\"+\")}.tag(Tab.apps)}}}")
     ]
     for (name, canonical) in requiredRootDeclarations {
         let matches = root.declarations.indices.filter {
@@ -1588,12 +1587,16 @@ approved_repository_files="$(cat <<'FILES'
 .github/dependabot.yml
 .github/workflows/ci.yml
 .github/workflows/generated-evidence.yml
+.github/workflows/testflight.yml
 .gitignore
 AGENTS.md
 CONTRIBUTING.md
 LICENSE
 LastDBCloud.xcodeproj/project.pbxproj
 LastDBCloud.xcodeproj/xcshareddata/xcschemes/LastDBCloud.xcscheme
+LastDBCloud/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
+LastDBCloud/Assets.xcassets/AppIcon.appiconset/Contents.json
+LastDBCloud/Assets.xcassets/Contents.json
 LastDBCloud/CloudAccountClient.swift
 LastDBCloud/CloudAccountView.swift
 LastDBCloud/CloudCommerceState.swift
@@ -1604,12 +1607,12 @@ LastDBCloud/DatabaseSyncState.swift
 LastDBCloud/DatabaseSyncView.swift
 LastDBCloud/LastDBCloudApp.swift
 LastDBCloud/PrivacyInfo.xcprivacy
-LastDBCloud/ProofStageReporter.swift
 LastDBCloud/StoreKitCommerceClient.swift
 README.md
 SECURITY.md
 scripts/simulator-proof.sh
 scripts/source-checks.sh
+scripts/testflight.sh
 FILES
 )"
 unapproved_storekit_resources=()
@@ -1624,7 +1627,10 @@ for file in "${repository_files[@]}"; do
       ;;
   esac
   case "$file" in
-    LastDBCloud/*.swift|LastDBCloud/PrivacyInfo.xcprivacy) ;;
+    LastDBCloud/*.swift|LastDBCloud/PrivacyInfo.xcprivacy|\
+    LastDBCloud/Assets.xcassets/Contents.json|\
+    LastDBCloud/Assets.xcassets/AppIcon.appiconset/Contents.json|\
+    LastDBCloud/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png) ;;
     LastDBCloud/*)
       unapproved_storekit_resources+=("$file")
       ;;
@@ -1645,9 +1651,11 @@ for file in "${repository_files[@]}"; do
     *.strings|*.stringsdict)
       case "$file" in
         .ci-layer.toml|.github/dependabot.yml|.github/workflows/ci.yml|\
-        .github/workflows/generated-evidence.yml|\
+        .github/workflows/generated-evidence.yml|.github/workflows/testflight.yml|\
         LastDBCloud.xcodeproj/project.pbxproj|\
         LastDBCloud.xcodeproj/xcshareddata/xcschemes/LastDBCloud.xcscheme|\
+        LastDBCloud/Assets.xcassets/Contents.json|\
+        LastDBCloud/Assets.xcassets/AppIcon.appiconset/Contents.json|\
         LastDBCloud/PrivacyInfo.xcprivacy)
           ;;
         *)
@@ -1703,6 +1711,8 @@ actual_project_isa_inventory="$(
     sed -E 's/isa = ([A-Za-z]+);/\1/' | sort
 )"
 expected_build_settings="$(cat <<'SETTINGS'
+ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
 CODE_SIGN_STYLE = Automatic;
 CODE_SIGN_STYLE = Automatic;
@@ -1752,7 +1762,7 @@ actual_build_settings="$(
 if [[ "$actual_project_object_ids" != "$expected_project_object_ids" ]] ||
    [[ "$actual_project_isa_inventory" != "$expected_project_isa_inventory" ]] ||
    [[ "$actual_build_settings" != "$expected_build_settings" ]] ||
-   [[ "$(shasum -a 256 "$project_file" | awk '{print $1}')" != "5dbf5bd64e088c9e299fc57c25801c2171a1bc1e80e315d2f6d11f2de0eb2108" ]] ||
+   [[ "$(shasum -a 256 "$project_file" | awk '{print $1}')" != "63f89bb82337f349e2db9c0ff15edcf37016205625211cd112d656896a9d2e1d" ]] ||
    [[ "$(grep -Fc -- 'targets = (A10000000000000000000005);' "$project_file")" != "1" ]] ||
    [[ "$(grep -Fc -- 'buildPhases = (A10000000000000000000009, A1000000000000000000000A, A1000000000000000000000B);' "$project_file")" != "1" ]] ||
    [[ "$(grep -Fc -- 'fileSystemSynchronizedGroups = (A10000000000000000000006);' "$project_file")" != "1" ]] ||

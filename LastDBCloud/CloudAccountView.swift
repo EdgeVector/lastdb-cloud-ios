@@ -74,7 +74,6 @@ struct CloudAccountView: View {
                     systemImage: "person.crop.circle"
                 )
                 .accessibilityIdentifier("cloud.account.not-connected")
-                .reportProofStageOnAppearance(.accountNotConnected)
                 ActionButton(
                     "Connect account",
                     systemImage: "person.badge.plus",
@@ -114,7 +113,6 @@ struct CloudAccountView: View {
                     systemImage: "cart.badge.questionmark"
                 )
                 .accessibilityIdentifier("cloud.storekit.unconfigured")
-                .reportProofStageOnAppearance(.storeKitUnconfigured)
             case .productNotReturned:
                 StatusRow(
                     title: "Apple product unavailable",

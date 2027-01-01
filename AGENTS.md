@@ -4,4 +4,4 @@
 - Do not invent StoreKit identifiers, purchase or entitlement behavior, account binding, backend or SDK linkage, catalog mutation, signing, deployment, or publication contracts.
 - Do not add, restore, run, or require tests or test commands.
 - Keep CI proof output in the runner temporary directory and selected GitHub artifacts, not in the repository.
-- Hosted proof must launch the production root with its honest fresh-simulator configuration. Proof-only code may report visible accessibility states and select the real Apps tab, but it must not replace `LiveAccountRootView`, inject account or commerce state, or configure a catalog.
+- Keep the production root and its honest configuration intact. CI builds for a job-owned simulator without synthetic app scenarios; product behavior requires separately authorized real proof.
