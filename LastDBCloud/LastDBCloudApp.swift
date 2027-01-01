@@ -22,7 +22,7 @@ struct LiveAccountRootView: View {
     )
     @StateObject private var catalog: CompatibleAppCatalogModel
 
-    init(catalogSource: CompatibleAppCatalogSource? = nil) {
+    init(catalogSource: CompatibleAppCatalogSource? = CloudAccountClient.productionCatalogSource()) {
         _catalog = StateObject(wrappedValue: CompatibleAppCatalogModel(source: catalogSource))
     }
 

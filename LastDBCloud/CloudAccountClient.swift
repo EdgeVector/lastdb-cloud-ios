@@ -767,6 +767,60 @@ actor CloudAccountClient {
         )
     }
 
+    /// Read only the production stable catalog; verification happens before it is displayed.
+    static func productionCatalogSource() -> CompatibleAppCatalogSource {
+        let client = CloudAccountClient()
+        return CompatibleAppCatalogSource(
+            request: CompatibleAppCatalogRequest(channel: "stable", apiVersion: 6, environment: "prod"),
+            trustedKeys: [
+                Data(base64Encoded: "3xySKyIR6nD2GjBXq15Jp6UtkasK2+OAhCUEvBd60sw=")!,
+                Data(base64Encoded: "Aq5Vuc7hp+XjgHxDxqaB2CpC72/8mclG90QrG9NUMkA=")!
+            ],
+            bytes: {
+                AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+                    let task = Task {
+                        do {
+                            let data = try await client.readProductionCatalog()
+                            try Task.checkCancellation()
+                            continuation.yield(data)
+                            continuation.finish()
+                        } catch {
+                            continuation.finish(throwing: error)
+                        }
+                    }
+                    continuation.onTermination = { _ in task.cancel() }
+                }
+            }
+        )
+    }
+
+    private func readProductionCatalog() async throws -> Data {
+        let url = URL(string: "https://index.lastdb.com/store/v1/stable/api/6/store.signed.json")!
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (bytes, response) = try await session.bytes(for: request)
+        defer { bytes.task.cancel() }
+        guard let http = response as? HTTPURLResponse,
+              http.url?.absoluteURL == url, http.statusCode == 200,
+              http.expectedContentLength <= Int64(CompatibleAppCatalogVerifier.maximumEnvelopeBytes)
+        else {
+            throw CompatibleAppCatalogError.malformedEnvelope
+        }
+        var data = Data()
+        if http.expectedContentLength > 0 {
+            data.reserveCapacity(Int(http.expectedContentLength))
+        }
+        for try await byte in bytes {
+            try Task.checkCancellation()
+            guard data.count < CompatibleAppCatalogVerifier.maximumEnvelopeBytes else {
+                throw CompatibleAppCatalogError.malformedEnvelope
+            }
+            data.append(byte)
+        }
+        return data
+    }
+
     func hasSavedConnection() throws -> Bool {
         try credentials.load()?.apiKey != nil
     }
