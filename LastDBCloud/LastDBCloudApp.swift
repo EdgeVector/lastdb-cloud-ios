@@ -64,11 +64,7 @@ private struct AccountTabs: View {
         self.databaseSync = databaseSync
         self.catalogState = catalogState
         self.catalogActions = catalogActions
-        _selectedTab = State(
-            initialValue: ProofStageReporter.syncTabRequested
-                ? .sync
-                : (ProofStageReporter.appsTabRequested ? .apps : .cloud)
-        )
+        _selectedTab = State(initialValue: .cloud)
     }
 
     var body: some View {

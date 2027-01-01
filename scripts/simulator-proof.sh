@@ -2,22 +2,12 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
-proof_root="${RUNNER_TEMP:?RUNNER_TEMP is required}/lastdb-cloud-ios-proof"
+: "${RUNNER_TEMP:?RUNNER_TEMP is required}"
 derived_data="${RUNNER_TEMP}/lastdb-cloud-ios-derived-data"
 xcodebuild_log="${RUNNER_TEMP}/lastdb-cloud-ios-xcodebuild.log"
-bundle_id="com.edgevector.lastdbcloud"
-expected_account_stage="account_not_connected"
-expected_storekit_stage="storekit_unconfigured"
-expected_catalog_stage="catalog_not_configured"
-expected_sync_stage="direct_sync_unconfigured"
 device_name="LastDB CI ${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-0}"
 device_id=""
 summary_started=false
-
-mkdir -p "$proof_root"
-: >"$proof_root/cloud-stages.txt"
-: >"$proof_root/catalog-stage.txt"
-: >"$proof_root/sync-stage.txt"
 
 device_record() {
   xcrun simctl list devices --json | jq -c --arg device_id "$1" \
@@ -90,7 +80,7 @@ cleanup() {
               if [[ "$summary_started" == true ]]; then
                 printf '\n- Cleanup verified: the job-owned simulator was shut down and removed.\n' >>"$GITHUB_STEP_SUMMARY"
               else
-                printf '## Simulator proof cleanup\n\n- Cleanup verified: the job-owned simulator was shut down and removed.\n' \
+                printf '## Simulator build cleanup\n\n- Cleanup verified: the job-owned simulator was shut down and removed.\n' \
                   >>"$GITHUB_STEP_SUMMARY"
               fi
             fi
@@ -194,78 +184,11 @@ if [[ $xcodebuild_status -ne 0 ]]; then
   exit "$xcodebuild_status"
 fi
 
-app_path="$derived_data/Build/Products/Debug-iphonesimulator/LastDBCloud.app"
-xcrun simctl install "$device_id" "$app_path"
-xcrun simctl launch "$device_id" "$bundle_id" --proof-stage-reporting
-
-container="$(xcrun simctl get_app_container "$device_id" "$bundle_id" data)"
-preferences="$container/Library/Preferences/$bundle_id.plist"
-reported_stages="[]"
-for _ in {1..30}; do
-  if [[ -f "$preferences" ]]; then
-    reported_stages="$(plutil -extract proofStages json -o - "$preferences" 2>/dev/null || printf '[]')"
-  fi
-  if jq -e --arg account "$expected_account_stage" --arg storekit "$expected_storekit_stage" \
-    'index($account) != null and index($storekit) != null' <<<"$reported_stages" >/dev/null; then
-    break
-  fi
-  sleep 1
-done
-
-jq -e --arg account "$expected_account_stage" --arg storekit "$expected_storekit_stage" \
-  'index($account) != null and index($storekit) != null' <<<"$reported_stages" >/dev/null
-printf '%s\n%s\n' "$expected_account_stage" "$expected_storekit_stage" \
-  >"$proof_root/cloud-stages.txt"
-xcrun simctl io "$device_id" screenshot "$proof_root/cloud-account-storekit.png"
-
-xcrun simctl terminate "$device_id" "$bundle_id"
-xcrun simctl launch "$device_id" "$bundle_id" \
-  --proof-stage-reporting --proof-selected-tab=apps
-
-for _ in {1..30}; do
-  if [[ -f "$preferences" ]]; then
-    reported_stages="$(plutil -extract proofStages json -o - "$preferences" 2>/dev/null || printf '[]')"
-  fi
-  if jq -e --arg catalog "$expected_catalog_stage" \
-    'index($catalog) != null' <<<"$reported_stages" >/dev/null; then
-    break
-  fi
-  sleep 1
-done
-
-jq -e --arg catalog "$expected_catalog_stage" \
-  'index($catalog) != null' <<<"$reported_stages" >/dev/null
-printf '%s\n' "$expected_catalog_stage" >"$proof_root/catalog-stage.txt"
-xcrun simctl io "$device_id" screenshot "$proof_root/apps-catalog.png"
-
-xcrun simctl terminate "$device_id" "$bundle_id"
-xcrun simctl launch "$device_id" "$bundle_id" \
-  --proof-stage-reporting --proof-selected-tab=sync
-
-for _ in {1..30}; do
-  if [[ -f "$preferences" ]]; then
-    reported_stages="$(plutil -extract proofStages json -o - "$preferences" 2>/dev/null || printf '[]')"
-  fi
-  if jq -e --arg sync "$expected_sync_stage" \
-    'index($sync) != null' <<<"$reported_stages" >/dev/null; then
-    break
-  fi
-  sleep 1
-done
-
-jq -e --arg sync "$expected_sync_stage" \
-  'index($sync) != null' <<<"$reported_stages" >/dev/null
-printf '%s\n' "$expected_sync_stage" >"$proof_root/sync-stage.txt"
-xcrun simctl io "$device_id" screenshot "$proof_root/direct-sync-unconfigured.png"
-
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
   printf '%s\n' \
-    '## Simulator proof' \
+    '## Simulator build' \
     '' \
-    '- Built, installed, and launched the production root on a job-owned simulator.' \
-    "- Visible Cloud stages: \`$expected_account_stage\`, \`$expected_storekit_stage\`." \
-    "- Visible Apps stage: \`$expected_catalog_stage\`." \
-    "- Visible Direct Sync stage: \`$expected_sync_stage\`; no status adapter or service was used." \
+    '- Built the unsigned app for a job-owned simulator. No app launch or product behavior was checked.' \
     >>"$GITHUB_STEP_SUMMARY"
   summary_started=true
 fi

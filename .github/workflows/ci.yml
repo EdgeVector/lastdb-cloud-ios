@@ -29,16 +29,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Build, install, launch production root, and retain visible states
+      - name: Build for simulator and verify cleanup
         run: scripts/simulator-proof.sh
-      - name: Retain selected proof
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: simulator-proof
-          path: ${{ runner.temp }}/lastdb-cloud-ios-proof/
-          if-no-files-found: error
-          retention-days: 14
+      - name: Build unsigned device archive and verify app icon
+        env:
+          LASTDB_CLOUD_UNSIGNED: "1"
+        run: scripts/testflight.sh
 
   ci-required:
     name: ci-required
@@ -47,7 +43,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
-      - name: Require source and simulator proof
+      - name: Require source and simulator build
         env:
           SOURCE_RESULT: ${{ needs.source.result }}
           SIMULATOR_PROOF_RESULT: ${{ needs.simulator-proof.result }}

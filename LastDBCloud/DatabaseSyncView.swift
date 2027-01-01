@@ -27,7 +27,6 @@ struct DatabaseSyncView: View {
                     systemImage: "externaldrive.badge.questionmark"
                 )
                 .accessibilityIdentifier("cloud.direct-sync.unconfigured")
-                .reportProofStageOnAppearance(.directSyncUnconfigured)
 
                 Text("No database or service was contacted to produce this state.")
                     .font(.footnote)
@@ -157,8 +156,6 @@ struct DatabaseSyncView: View {
 
     private func backendRow(_ backend: DatabaseSyncState.BackendSelection) -> some View {
         let presentation: (String, String, String) = switch backend {
-        case .relay:
-            ("Relay selected", "The authoritative selection for this database is relay.", "arrow.left.arrow.right")
         case .direct:
             ("Direct selected", "The authoritative selection for this database is Direct.", "externaldrive")
         case .waiting:

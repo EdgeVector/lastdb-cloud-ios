@@ -32,7 +32,6 @@ struct DatabaseSyncState: Equatable, Sendable {
     }
 
     enum BackendSelection: Equatable, Sendable {
-        case relay
         case direct
         case waiting
         case unavailable
