@@ -198,6 +198,7 @@ for testflight_fragment in \
   'chmod 700 "$WORK"' \
   'chmod 600 "$KEY_PATH"' \
   'umask 077' \
+  'xcodebuild "$@" >"$log_file" 2>&1' \
   'CODE_SIGNING_ALLOWED=NO' \
   'Assets.car' \
   'PrivacyInfo.xcprivacy'; do
@@ -207,6 +208,11 @@ for testflight_fragment in \
     exit 1
   fi
 done
+if [[ "$(grep -Ec '^[[:space:]]*xcodebuild([[:space:]]|$)' "$testflight_script")" != "1" ]]; then
+  printf '%s: all xcodebuild invocations must go through the log-isolated wrapper\n' \
+    "$testflight_script" >&2
+  exit 1
+fi
 
 swift - "${swift_source_files[@]}" <<'SWIFT'
 import Foundation

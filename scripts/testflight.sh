@@ -21,6 +21,53 @@ cleanup() {
 }
 trap cleanup EXIT
 
+run_xcodebuild() {
+  local phase="$1"
+  local log_file="$WORK/xcodebuild-${phase}.log"
+  shift
+
+  set +e
+  xcodebuild "$@" >"$log_file" 2>&1
+  local xcodebuild_status=$?
+  set -e
+
+  if [[ $xcodebuild_status -ne 0 ]]; then
+    local swift_diagnostic=""
+    local selector_succeeded=false
+    if swift_diagnostic="$(awk '
+      {
+        marker = ": error: "
+        marker_position = index($0, marker)
+        if (marker_position == 0) {
+          next
+        }
+        location = substr($0, 1, marker_position - 1)
+        if (location !~ /\.swift:[[:digit:]]+:[[:digit:]]+$/) {
+          next
+        }
+        sub(/^[[:space:]]*/, "", location)
+        sub(/^.*\//, "", location)
+        message = substr($0, marker_position + length(marker))
+        print location marker message
+        exit
+      }
+    ' "$log_file" 2>/dev/null)"; then
+      selector_succeeded=true
+    fi
+    if [[ "$selector_succeeded" != true ]]; then
+      printf 'xcodebuild (%s) failed with status %s; Swift compiler diagnostic selection failed.\n' \
+        "$phase" "$xcodebuild_status" >&2
+    elif [[ -n "$swift_diagnostic" ]]; then
+      printf 'Swift compiler diagnostic:\n%s\n' "$swift_diagnostic" >&2
+    else
+      printf 'xcodebuild (%s) failed with status %s; no Swift compiler diagnostic was found.\n' \
+        "$phase" "$xcodebuild_status" >&2
+    fi
+    printf 'Raw xcodebuild output remained in the runner temporary directory until cleanup.\n' >&2
+    exit "$xcodebuild_status"
+  fi
+}
+
 ARCHIVE=(
   archive
   -project "$ROOT/LastDBCloud.xcodeproj"
@@ -33,7 +80,7 @@ ARCHIVE=(
 )
 
 if [[ "${LASTDB_CLOUD_UNSIGNED:-0}" == "1" ]]; then
-  xcodebuild "${ARCHIVE[@]}" \
+  run_xcodebuild unsigned-archive "${ARCHIVE[@]}" \
     CODE_SIGNING_ALLOWED=NO \
     CODE_SIGNING_REQUIRED=NO \
     CURRENT_PROJECT_VERSION="${BUILD_NUMBER:-1}"
@@ -42,7 +89,10 @@ if [[ "${LASTDB_CLOUD_UNSIGNED:-0}" == "1" ]]; then
     echo "the archive has no app binary" >&2
     exit 1
   fi
-  lipo -info "$APP/LastDBCloud"
+  if ! lipo -info "$APP/LastDBCloud" >/dev/null 2>&1; then
+    echo "the archive app binary could not be inspected" >&2
+    exit 1
+  fi
   if [[ ! -s "$APP/Assets.car" ]]; then
     echo "the archive has no compiled app icon" >&2
     exit 1
@@ -79,7 +129,7 @@ AUTH=(
 # The archive is not signed. A signed archive on a fresh runner would create a
 # new development certificate in the account on every release; the export below
 # signs the app once with the team's cloud-managed distribution certificate.
-xcodebuild "${ARCHIVE[@]}" \
+run_xcodebuild archive "${ARCHIVE[@]}" \
   DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
   CODE_SIGNING_ALLOWED=NO \
   CODE_SIGNING_REQUIRED=NO \
@@ -103,7 +153,7 @@ xcodebuild "${ARCHIVE[@]}" \
 EOF
 )
 
-xcodebuild -exportArchive \
+run_xcodebuild export -exportArchive \
   -archivePath "$WORK/LastDBCloud.xcarchive" \
   -exportOptionsPlist "$WORK/ExportOptions.plist" \
   -exportPath "$WORK/export" \

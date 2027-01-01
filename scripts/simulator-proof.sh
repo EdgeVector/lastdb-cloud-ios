@@ -80,7 +80,7 @@ cleanup() {
               if [[ "$summary_started" == true ]]; then
                 printf '\n- Cleanup verified: the job-owned simulator was shut down and removed.\n' >>"$GITHUB_STEP_SUMMARY"
               else
-                printf '## Simulator proof cleanup\n\n- Cleanup verified: the job-owned simulator was shut down and removed.\n' \
+                printf '## Simulator build cleanup\n\n- Cleanup verified: the job-owned simulator was shut down and removed.\n' \
                   >>"$GITHUB_STEP_SUMMARY"
               fi
             fi
