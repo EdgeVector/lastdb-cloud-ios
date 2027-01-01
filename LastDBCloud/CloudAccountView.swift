@@ -152,10 +152,10 @@ struct CloudAccountView: View {
             case .verificationFailed:
                 StatusRow(
                     title: "Purchase couldn’t be verified",
-                    detail: "Apple verification did not complete. Try again or contact support.",
+                    detail: "There was a problem verifying a purchase. Try again or contact support.",
                     systemImage: "exclamationmark.shield"
                 )
-                ActionButton("Try Apple again", action: actions.retryApple)
+                ActionButton("Try again", action: actions.retryApple)
             case .cancelled:
                 EmptyView()
             case .restoring:
@@ -168,8 +168,8 @@ struct CloudAccountView: View {
                 )
             case .restoreConflict:
                 StatusRow(
-                    title: "Apple purchase belongs elsewhere",
-                    detail: "Restore did not change an account. Contact support.",
+                    title: "Apple purchase conflict",
+                    detail: "There was a problem matching a restored Apple purchase.",
                     systemImage: "person.crop.circle.badge.exclamationmark"
                 )
             case .restoreEvidencePending:
@@ -186,8 +186,8 @@ struct CloudAccountView: View {
                 )
             case let .restoreEvidenceFailed(failure):
                 StatusRow(
-                    title: "Restored evidence needs support",
-                    detail: "LastDB Cloud could not accept all restored Apple evidence. No account access was changed.",
+                    title: "Restored evidence needs attention",
+                    detail: "There was a problem checking restored Apple evidence.",
                     systemImage: "exclamationmark.shield"
                 )
                 cloudFailure(failure)
@@ -200,9 +200,9 @@ struct CloudAccountView: View {
                 ActionButton("Try Apple again", action: actions.retryApple)
             }
         } header: {
-            Text("Apple observation")
+            Text("Apple purchases")
         } footer: {
-            Text("This section reports only what Apple observed.")
+            Text("This section shows Apple purchase information and LastDB Cloud reconciliation results.")
         }
     }
 
@@ -214,7 +214,7 @@ struct CloudAccountView: View {
                 .first?.value {
                 StatusRow(
                     title: "Apple evidence needs support",
-                    detail: "LastDB Cloud could not accept retained Apple transaction evidence. Payment-status checks do not clear this result.",
+                    detail: "There was a problem checking retained Apple transaction evidence. Payment-status checks do not clear this result.",
                     systemImage: "exclamationmark.shield"
                 )
                 cloudFailure(failure)
@@ -430,14 +430,14 @@ struct CloudAccountView: View {
             )
         case .accountConflict:
             StatusRow(
-                title: "Apple purchase belongs elsewhere",
-                detail: "LastDB Cloud did not attach this purchase. Contact support; no account was changed.",
+                title: "Apple purchase conflict",
+                detail: "There was a problem matching an Apple purchase.",
                 systemImage: "person.crop.circle.badge.exclamationmark"
             )
         case .verification:
             StatusRow(
                 title: "Purchase couldn’t be verified",
-                detail: "LastDB Cloud did not accept the signed Apple evidence. No access was granted.",
+                detail: "There was a problem verifying Apple evidence.",
                 systemImage: "exclamationmark.shield"
             )
         case .unknown:
