@@ -130,6 +130,28 @@ for accessibility_fragment in \
     exit 1
   fi
 done
+for unified_plans_fragment in \
+  'enum CloudStorageFormatter' \
+  'struct CloudPlanRecord' \
+  'var displayPlans: [CloudPlanRecord]' \
+  'var additionalPlanPurchaseNotice: String?' \
+  'This adds another 100 GB for $10 a month.'; do
+  if ! grep -Fq -- "$unified_plans_fragment" LastDBCloud/CloudCommerceState.swift; then
+    echo "The Cloud commerce model lost a required unified-plans or additive-storage contract." >&2
+    exit 1
+  fi
+done
+for unified_plans_view_fragment in \
+  'Total storage' \
+  'Over storage limit' \
+  'Nothing is deleted while any plan is active.' \
+  'Syncing stops when no plan is active. Data on your own devices stays.' \
+  'confirmation.additionalPlanNotice'; do
+  if ! grep -Fq -- "$unified_plans_view_fragment" LastDBCloud/CloudAccountView.swift; then
+    echo "The Cloud account view lost a required unified-plans or additive-notice presentation." >&2
+    exit 1
+  fi
+done
 if ! grep -Fq -- '.accessibilityIdentifier("apps.catalog.not-configured")' LastDBCloud/CompatibleAppsView.swift; then
   echo "The production Apps view lost its catalog accessibility identifier." >&2
   exit 1

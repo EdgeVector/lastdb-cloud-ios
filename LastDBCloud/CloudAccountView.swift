@@ -60,7 +60,19 @@ struct CloudAccountView: View {
 
     private var confirmationMessage: String {
         guard case let .confirming(confirmation) = state.apple else { return "" }
-        return "Apple will offer \(confirmation.offering.displayName) for \(confirmation.offering.localizedPrice) and attach it to LastDB account \(confirmation.accountLabel)."
+        let details = "Apple will offer \(confirmation.offering.displayName) for \(confirmation.offering.localizedPrice) and attach it to LastDB account \(confirmation.accountLabel)."
+        if let notice = confirmation.additionalPlanNotice {
+            return "\(notice)\n\(details)"
+        }
+        return details
+    }
+
+    private func currentAdditionalPlanNotice(for offering: AppleOffering) -> String? {
+        guard state.identity.isSignedIn,
+              case let .received(observation, _) = state.reconciliation else {
+            return nil
+        }
+        return observation.response.additionalPlanPurchaseNotice(for: offering)
     }
 
     @ViewBuilder
@@ -103,6 +115,10 @@ struct CloudAccountView: View {
                 ProgressRow(title: "Loading Apple subscription…")
             case let .offeringReady(offering):
                 offeringRows(offering)
+                if let notice = currentAdditionalPlanNotice(for: offering) {
+                    Text(verbatim: notice)
+                        .font(.footnote.weight(.medium))
+                }
                 Text("Apple provides the billing details. LastDB Cloud reports payment status separately.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -136,6 +152,10 @@ struct CloudAccountView: View {
                 ActionButton("Load Apple product again", action: actions.retryApple)
             case let .confirming(confirmation):
                 offeringRows(confirmation.offering)
+                if let notice = confirmation.additionalPlanNotice {
+                    Text(verbatim: notice)
+                        .font(.footnote.weight(.medium))
+                }
                 Text("Confirm this subscription for LastDB account \(confirmation.accountLabel).")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -272,9 +292,9 @@ struct CloudAccountView: View {
                 paymentStatusRows(observation)
             }
         } header: {
-            Text("LastDB Cloud response")
+            Text("Storage & plans")
         } footer: {
-            Text("Server fields are shown as received, without deriving a subscription state.")
+            Text("Storage totals and plan records are shown from the latest LastDB Cloud response.")
         }
     }
 
@@ -360,26 +380,144 @@ struct CloudAccountView: View {
     private func paymentStatusRows(_ observation: CloudPaymentStatusObservation) -> some View {
         let response = observation.response
 
-        StatusRow(
-            title: "Payment status received",
-            detail: "The latest raw server fields are shown below.",
-            systemImage: "cloud"
-        )
-        LabeledContent("Configured", value: yesNo(response.configured))
-        LabeledContent("Status") {
-            Text(verbatim: response.status.displayName)
+        if !response.configured {
+            StatusRow(
+                title: "Billing unavailable",
+                detail: "LastDB Cloud reported that billing is not available right now.",
+                systemImage: "exclamationmark.icloud"
+            )
         }
-        LabeledContent("Can checkout", value: yesNo(response.canCheckout))
-        LabeledContent("Can manage", value: yesNo(response.canManage))
-        LabeledContent("Review required", value: yesNo(response.reviewRequired))
-        LabeledContent("Payment failed", value: yesNo(response.paymentFailed))
-        cloudDateRow(
-            "Earliest cloud deletion eligibility",
-            milliseconds: response.billingAfterMilliseconds
-        )
-        cloudDateRow("Free period ends", milliseconds: response.freeUntilMilliseconds)
+        if response.paymentFailed {
+            StatusRow(
+                title: "Payment failed",
+                detail: "A renewal payment failed. Update your payment method where that plan is billed.",
+                systemImage: "exclamationmark.circle"
+            )
+        }
+        if response.reviewRequired {
+            StatusRow(
+                title: "Account review required",
+                detail: "LastDB Cloud requires billing review before new purchases can start.",
+                systemImage: "exclamationmark.triangle"
+            )
+        }
+
+        if let quota = response.effectiveStorageQuotaBytes {
+            LabeledContent("Total storage") {
+                Text(verbatim: CloudStorageFormatter.formatBytes(quota))
+            }
+        } else {
+            LabeledContent("Total storage", value: "Not reported")
+        }
+
+        if let used = response.storageUsedBytes {
+            LabeledContent("Storage used") {
+                Text(verbatim: CloudStorageFormatter.formatBytes(used))
+            }
+        }
+
+        if response.isOverStorageLimit {
+            StatusRow(
+                title: "Over storage limit",
+                detail: "You can read everything, but cannot add more until you free up space or buy storage. Nothing is deleted while any plan is active.",
+                systemImage: "externaldrive.badge.exclamationmark"
+            )
+        }
+
+        if !response.hasActivePlan, response.cloudDeletionEligibleMilliseconds > 0 {
+            StatusRow(
+                title: "No active plan",
+                detail: "Syncing stops when no plan is active. Data on your own devices stays.",
+                systemImage: "clock.badge.exclamationmark"
+            )
+            cloudDateRow(
+                "Earliest cloud deletion eligibility",
+                milliseconds: response.cloudDeletionEligibleMilliseconds
+            )
+        } else if !response.hasActivePlan, response.configured {
+            StatusRow(
+                title: "No active plan",
+                detail: "Syncing stops when no plan is active. Data on your own devices stays.",
+                systemImage: "externaldrive"
+            )
+        }
+
+        let plans = response.displayPlans
+        if plans.isEmpty {
+            LabeledContent("Plans") {
+                Text(verbatim: response.status.displayName)
+            }
+            if response.freeUntilMilliseconds > 0 {
+                cloudDateRow("Free period ends", milliseconds: response.freeUntilMilliseconds)
+            }
+        } else {
+            ForEach(plans) { plan in
+                planRow(plan, referenceDate: observation.receivedAt)
+            }
+        }
+
         LabeledContent("Received") {
             Text(observation.receivedAt, format: .dateTime.year().month().day().hour().minute())
+        }
+    }
+
+    @ViewBuilder
+    private func planRow(_ plan: CloudPlanRecord, referenceDate: Date) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(verbatim: plan.source.displayName)
+                    .font(.body.weight(.semibold))
+                Spacer()
+                Text(verbatim: CloudStorageFormatter.formatBytes(plan.storageBytes))
+                    .font(.body.monospacedDigit())
+            }
+            planTextDetailRow(label: "Status", value: plan.status.displayName)
+            planTextDetailRow(label: "Billed", value: plan.source.billingLocationName)
+            if let endedAt = plan.endedAtMilliseconds, endedAt > 0 {
+                planDateDetailRow(label: "Ended", milliseconds: endedAt)
+            } else if plan.currentPeriodEndMilliseconds > 0 {
+                planDateDetailRow(
+                    label: plan.renews ? "Renews" : "Ends",
+                    milliseconds: plan.currentPeriodEndMilliseconds
+                )
+            }
+            if let discountEndsAt = plan.discountEndsAtMilliseconds,
+               discountEndsAt > 0,
+               Date(timeIntervalSince1970: TimeInterval(discountEndsAt) / 1_000) > referenceDate {
+                planDateDetailRow(label: "Free period ends", milliseconds: discountEndsAt)
+            }
+            if let failedAt = plan.failedAtMilliseconds,
+               failedAt > 0,
+               plan.status == .pastDue || plan.status == .unpaid {
+                planDateDetailRow(label: "Payment failed", milliseconds: failedAt)
+            }
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func planTextDetailRow(label: LocalizedStringKey, value: String) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(label)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text(verbatim: value)
+                .font(.subheadline)
+        }
+    }
+
+    private func planDateDetailRow(label: LocalizedStringKey, milliseconds: UInt64) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(label)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text(
+                Date(timeIntervalSince1970: TimeInterval(milliseconds) / 1_000),
+                format: .dateTime.year().month().day().hour().minute()
+            )
+            .font(.subheadline)
         }
     }
 
@@ -395,10 +533,6 @@ struct CloudAccountView: View {
         } else {
             LabeledContent(label, value: "Not reported")
         }
-    }
-
-    private func yesNo(_ value: Bool) -> String {
-        value ? "Yes" : "No"
     }
 
     @ViewBuilder
@@ -455,9 +589,17 @@ struct CloudAccountView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Previous server response")
                     .font(.subheadline.weight(.semibold))
-                Text(verbatim: observation.response.status.displayName)
+                if let quota = observation.response.effectiveStorageQuotaBytes {
+                    Text(
+                        verbatim: "\(CloudStorageFormatter.formatBytes(quota)) · \(observation.response.status.displayName)"
+                    )
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+                } else {
+                    Text(verbatim: observation.response.status.displayName)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
                 Text(observation.receivedAt, format: .dateTime.year().month().day().hour().minute())
                     .font(.footnote)
                     .foregroundStyle(.secondary)

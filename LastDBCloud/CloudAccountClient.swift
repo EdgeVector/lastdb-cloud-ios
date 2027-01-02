@@ -169,7 +169,9 @@ final class CloudAccountModel: ObservableObject {
                     token: UUID(),
                     offering: offering,
                     accountLabel: accountLabel,
-                    authorization: authorization
+                    authorization: authorization,
+                    additionalPlanNotice: latestAuthoritativePolicy?
+                        .additionalPlanPurchaseNotice(for: offering)
                 )
             )
         }
