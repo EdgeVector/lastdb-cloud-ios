@@ -170,7 +170,8 @@ final class CloudAccountModel: ObservableObject {
                     offering: offering,
                     accountLabel: accountLabel,
                     authorization: authorization,
-                    additionalPlanNotice: latestAuthoritativePolicy?.additionalPlanPurchaseNotice
+                    additionalPlanNotice: latestAuthoritativePolicy?
+                        .additionalPlanPurchaseNotice(for: offering)
                 )
             )
         }

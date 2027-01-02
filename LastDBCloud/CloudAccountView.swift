@@ -67,12 +67,12 @@ struct CloudAccountView: View {
         return details
     }
 
-    private var currentAdditionalPlanNotice: String? {
+    private func currentAdditionalPlanNotice(for offering: AppleOffering) -> String? {
         guard state.identity.isSignedIn,
               case let .received(observation, _) = state.reconciliation else {
             return nil
         }
-        return observation.response.additionalPlanPurchaseNotice
+        return observation.response.additionalPlanPurchaseNotice(for: offering)
     }
 
     @ViewBuilder
@@ -115,7 +115,7 @@ struct CloudAccountView: View {
                 ProgressRow(title: "Loading Apple subscription…")
             case let .offeringReady(offering):
                 offeringRows(offering)
-                if let notice = currentAdditionalPlanNotice {
+                if let notice = currentAdditionalPlanNotice(for: offering) {
                     Text(verbatim: notice)
                         .font(.footnote.weight(.medium))
                 }

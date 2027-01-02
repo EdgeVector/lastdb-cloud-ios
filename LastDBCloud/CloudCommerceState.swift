@@ -38,6 +38,28 @@ struct AppleOffering: Equatable {
     let duration: String
     let localizedPrice: String
     let renewalDescription: String
+
+    var additionalPlanBillingClause: String {
+        let normalizedDuration = duration
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        switch normalizedDuration {
+        case "1 month":
+            return "for \(localizedPrice) a month"
+        case "1 year":
+            return "for \(localizedPrice) a year"
+        case "1 week":
+            return "for \(localizedPrice) a week"
+        case "1 day":
+            return "for \(localizedPrice) a day"
+        case "1 period":
+            return "for \(localizedPrice) per period"
+        case "", "subscription":
+            return "for \(localizedPrice)"
+        default:
+            return "for \(localizedPrice) every \(normalizedDuration)"
+        }
+    }
 }
 
 struct StoreKitPurchaseConfirmation: Equatable {
@@ -614,9 +636,6 @@ struct CloudPaymentStatusResponse: Equatable, Decodable {
              .unavailable, .unknown:
             return []
         }
-        guard storageQuotaBytes != nil || freeUntilMilliseconds > 0 else {
-            return []
-        }
         if grantSource == "steam" {
             return [
                 CloudPlanRecord(
@@ -641,28 +660,28 @@ struct CloudPaymentStatusResponse: Equatable, Decodable {
                 )
             ]
         }
+        guard let quota = storageQuotaBytes, quota > 0 else {
+            return []
+        }
         if freeUntilMilliseconds > 0
-            && (storageQuotaBytes ?? CloudStorageFormatter.binary1TBBytes)
-                >= CloudStorageFormatter.binary1TBBytes {
+            && quota >= CloudStorageFormatter.binary1TBBytes {
             return [
                 CloudPlanRecord(
                     planID: "legacy:developer_alpha",
                     source: .developerAlpha,
-                    storageBytes: storageQuotaBytes ?? CloudStorageFormatter.binary1TBBytes,
+                    storageBytes: quota,
                     status: synthesizedStatus,
-                    renews: synthesizedStatus.countsTowardActivePlans,
                     discountEndsAtMilliseconds: freeUntilMilliseconds
                 )
             ]
         }
-        if (storageQuotaBytes ?? 0) >= CloudStorageFormatter.binary1TBBytes {
+        if quota >= CloudStorageFormatter.binary1TBBytes {
             return [
                 CloudPlanRecord(
                     planID: "legacy:stripe_legacy_1tb",
                     source: .stripeLegacy1TB,
-                    storageBytes: storageQuotaBytes ?? CloudStorageFormatter.binary1TBBytes,
-                    status: synthesizedStatus,
-                    renews: synthesizedStatus.countsTowardActivePlans
+                    storageBytes: quota,
+                    status: synthesizedStatus
                 )
             ]
         }
@@ -670,9 +689,8 @@ struct CloudPaymentStatusResponse: Equatable, Decodable {
             CloudPlanRecord(
                 planID: "legacy:stripe_web",
                 source: .stripeWeb,
-                storageBytes: storageQuotaBytes ?? CloudStorageFormatter.decimal100GBBytes,
+                storageBytes: quota,
                 status: synthesizedStatus,
-                renews: synthesizedStatus.countsTowardActivePlans,
                 discountEndsAtMilliseconds: freeUntilMilliseconds > 0 ? freeUntilMilliseconds : nil
             )
         ]
@@ -701,10 +719,11 @@ struct CloudPaymentStatusResponse: Equatable, Decodable {
         if let storageQuotaBytes {
             return storageQuotaBytes
         }
-        guard !plans.isEmpty else {
+        let records = displayPlans
+        guard !records.isEmpty else {
             return nil
         }
-        return plans.reduce(into: UInt64(0)) { total, plan in
+        return records.reduce(into: UInt64(0)) { total, plan in
             guard plan.status.countsTowardActivePlans else { return }
             let (sum, overflow) = total.addingReportingOverflow(plan.storageBytes)
             total = overflow ? UInt64.max : sum
@@ -732,11 +751,24 @@ struct CloudPaymentStatusResponse: Equatable, Decodable {
     }
 
     var additionalPlanPurchaseNotice: String? {
+        additionalPlanPurchaseNotice(for: nil)
+    }
+
+    func additionalPlanPurchaseNotice(for offering: AppleOffering?) -> String? {
         guard hasActivePlan else { return nil }
+        let existingSummary: String
         if let quota = effectiveStorageQuotaBytes, quota > 0 {
-            return "You already have \(CloudStorageFormatter.formatBytes(quota)). This adds another 100 GB for $10 a month."
+            existingSummary = "You already have \(CloudStorageFormatter.formatBytes(quota))."
+        } else {
+            existingSummary = "You already have an active plan."
         }
-        return "You already have an active plan. This adds another 100 GB for $10 a month."
+        guard let offering else {
+            return "\(existingSummary) This adds another 100 GB for $10 a month."
+        }
+        let addedStorage = CloudStorageFormatter.formatBytes(
+            CloudStorageFormatter.decimal100GBBytes
+        )
+        return "\(existingSummary) This adds another \(addedStorage) \(offering.additionalPlanBillingClause)."
     }
 
     private static func decodePlans(
