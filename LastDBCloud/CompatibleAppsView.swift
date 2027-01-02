@@ -157,8 +157,8 @@ struct CompatibleAppsView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Connect using LastCorp")
                             .font(.headline)
-                        Text("On your Mac, open LastCorp and choose Connect a phone. On your iPhone, open LastCorp and choose Scan the code, or Paste a code if the camera isn’t available. Check the connection in LastCorp.")
-                        Text("The displayed code expires after five minutes, while trial access granted during setup can last until LastCorp confirms the phone’s arrival or the trial expires. Closing the screen or replacing the code does not immediately revoke an active trial.")
+                        Text("On your Mac, open LastCorp and choose Connect a phone. On your iPhone, open LastCorp and choose Scan the code, or Paste a code instead if the camera isn’t available. Check the connection in LastCorp.")
+                        Text("The displayed code expires after five minutes, but access granted during setup can last longer. Closing the screen or replacing the code does not immediately revoke access.")
                         Text("If LastCorp offers Connect again, read its confirmation carefully: it removes this phone’s saved LastCorp identity and conversations.")
                     }
                     .font(.subheadline)
