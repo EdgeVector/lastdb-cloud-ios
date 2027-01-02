@@ -128,38 +128,46 @@ struct CompatibleAppsView: View {
         Section {
             switch support {
             case .managedViaDevices:
-                CatalogStatusRow(
-                    title: managedAction == nil ? "Managed setup not connected" : "Managed setup available",
-                    detail: managedAction == nil
-                        ? "This version can’t continue setup for this app."
-                        : "Continue to the supported Devices setup for this app.",
-                    systemImage: "iphone.and.arrow.forward"
-                )
-                CatalogActionButton(
-                    "Continue setup",
-                    systemImage: "iphone.gen3",
-                    action: managedAction.map { action in
-                        {
+                if let managedAction {
+                    CatalogStatusRow(
+                        title: "Managed setup available",
+                        detail: "Continue to the supported Devices setup for this app.",
+                        systemImage: "iphone.and.arrow.forward"
+                    )
+                    CatalogActionButton(
+                        "Continue setup",
+                        systemImage: "iphone.gen3",
+                        action: {
                             guard catalogIsFresh(snapshot) else {
                                 catalogEvaluatedAt = .now
                                 return
                             }
                             focusedActionID = "managed-\(app.id)"
-                            action()
+                            managedAction()
                         }
-                    }
-                )
-                .accessibilityFocused($focusedActionID, equals: "managed-\(app.id)")
-                .accessibilityHint("Continues to the supported managed setup for this app.")
-                if app.id == "lastcorp" && managedAction == nil {
+                    )
+                    .accessibilityFocused($focusedActionID, equals: "managed-\(app.id)")
+                    .accessibilityHint("Continues to the supported managed setup for this app.")
+                } else if app.id == "lastcorp" {
+                    CatalogStatusRow(
+                        title: "Connects in LastCorp through Devices",
+                        detail: "Your Mac creates this phone’s separate LastCorp node and trial access with one code. LastDB keeps its own Cloud identity untouched.",
+                        systemImage: "iphone.and.arrow.forward"
+                    )
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Connect using LastCorp")
                             .font(.headline)
-                        Text("On your Mac, open LastCorp and choose Connect a phone. On your iPhone, open LastCorp and choose Scan the code. Follow the instructions and check the connection in LastCorp.")
-                        Text("The displayed code expires after five minutes, but access granted during setup can last longer. Closing the screen or replacing the code does not immediately revoke access.")
-                        Text("If LastCorp offers Connect again, read its confirmation carefully: it removes this phone’s saved identity and conversations.")
+                        Text("On your Mac, open LastCorp and choose Connect a phone. On your iPhone, open LastCorp and choose Scan the code, or Paste a code if the camera isn’t available. Check the connection in LastCorp.")
+                        Text("The displayed code expires after five minutes, while trial access granted during setup can last until LastCorp confirms the phone’s arrival or the trial expires. Closing the screen or replacing the code does not immediately revoke an active trial.")
+                        Text("If LastCorp offers Connect again, read its confirmation carefully: it removes this phone’s saved LastCorp identity and conversations.")
                     }
                     .font(.subheadline)
+                } else {
+                    CatalogStatusRow(
+                        title: "Managed setup not connected",
+                        detail: "This version can’t continue setup for this app.",
+                        systemImage: "iphone.and.arrow.forward"
+                    )
                 }
             case .nativeOnly:
                 CatalogStatusRow(

@@ -1,8 +1,9 @@
 import Foundation
 
 struct CompatibleAppActions {
-    /// Continue through the existing Devices/LastDBDevices owner. This callback is only a
-    /// presentation boundary: it creates no identity, key, grant, code, or orchestration.
+    /// Optional presentation callback for an injected Devices setup surface. Production LastCorp
+    /// setup runs directly between the host and LastCorp through Devices so LastDB preserves its
+    /// own Cloud identity; this callback creates no identity, key, grant, code, or orchestration.
     var continueManagedSetup: ((String) -> Void)?
     /// Override the system handoff for a native-app address from the verified signed catalog.
     var openSignedNativeApp: ((URL) -> Void)?
